@@ -1,5 +1,5 @@
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
-import { View, Pressable, TextInput, FlatList, ActivityIndicator, Platform, LayoutAnimation, UIManager, Alert, Animated, InteractionManager, StyleSheet, Share } from 'react-native';
+import { View, Pressable, TextInput, FlatList, ActivityIndicator, Platform, LayoutAnimation, UIManager, Alert, Animated, InteractionManager, StyleSheet, Share, ScrollView } from 'react-native';
 import Reanimated from 'react-native-reanimated';
 import { useKeyboardRiseStyle } from '../../src/hooks/useKeyboardFrames';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -44,7 +44,40 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 const styles = StyleSheet.create({
   listContent: { paddingHorizontal: 16, paddingTop: 8 },
   listContentEmpty: { flexGrow: 1 },
+  copyScroll: { flexGrow: 0 },
+  copyQuery: { alignSelf: 'flex-end', maxWidth: '80%', borderRadius: 18, borderBottomRightRadius: 6, paddingHorizontal: 14, paddingVertical: 9, marginBottom: 8 },
+  copyTracks: { alignSelf: 'flex-start', width: '88%', gap: 8 },
 });
+
+/**
+ * A music entry too tall to be shown whole where it is, as the hold menu shows it above its card
+ * (see `renderCopy` in LocalHoldMenu): the query and the tracks, in a window that scrolls, like the
+ * user chat's long-message copy. A tap closes the menu; a drag scrolls.
+ */
+function MusicEntryCopy({ query, tracks, maxHeight, onTap, accent }: {
+  query: string;
+  tracks: Track[];
+  maxHeight: number;
+  onTap: () => void;
+  accent: string;
+}) {
+  return (
+    <ScrollView style={[styles.copyScroll, { maxHeight }]} showsVerticalScrollIndicator bounces={false} overScrollMode="never">
+      <Pressable onPress={onTap} accessible={false}>
+        {query ? (
+          <View style={[styles.copyQuery, { backgroundColor: accent }]}>
+            <Text variant="body" color="#FFFFFF" style={{ fontSize: 14 }}>{query}</Text>
+          </View>
+        ) : null}
+        {tracks.length > 0 ? (
+          <View style={styles.copyTracks}>
+            {tracks.map((tr) => <TrackResultCard key={tr.id} track={tr} />)}
+          </View>
+        ) : null}
+      </Pressable>
+    </ScrollView>
+  );
+}
 
 export default function MusicChatScreen() {
   useScreenMountMark('chat/music');
@@ -308,7 +341,18 @@ export default function MusicChatScreen() {
     const done = item.tracks !== undefined || item.track !== undefined;
     const isNewestResults = index === 0 && hasResults;
     return (
-      <HeldView id={item.id} text={item.query} onHold={openHold} hidden={hiddenId === item.id} style={{ marginBottom: 12 }}>
+      <HeldView
+        id={item.id}
+        text={item.query}
+        onHold={openHold}
+        hidden={hiddenId === item.id}
+        // Too tall to be shown whole (several tracks): the user chat's long-message treatment, a
+        // scrolled copy above the card over the blur, instead of a snapshot of the whole entry.
+        renderCopy={(maxHeight, close) => (
+          <MusicEntryCopy query={item.query} tracks={tracks} maxHeight={maxHeight} onTap={close} accent={theme.colors.accent.primary} />
+        )}
+        style={{ marginBottom: 12 }}
+      >
         {/* User query bubble — rendered only when query is non-empty so the
             "Очистить текст" command can hide all queries at once. */}
         {item.query ? (

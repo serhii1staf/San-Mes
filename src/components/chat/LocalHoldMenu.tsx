@@ -26,7 +26,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BackHandler, findNodeHandle, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import { makeMutable, runOnJS } from 'react-native-reanimated';
+import Reanimated, { makeMutable, runOnJS, useAnimatedStyle, withSpring } from 'react-native-reanimated';
 import { triggerHaptic } from '../../utils/haptics';
 import { ActionMenu, type ActionMenuAnchor, type ActionMenuHandle, type ActionMenuItem, type ActionMenuZone } from '../ui/ActionMenu';
 import { LongMessageCopy } from '../ui/MessageContextMenu';
@@ -44,6 +44,8 @@ export interface LocalHoldTarget {
   node: number | null;
   /** The bubble's look, for the copy of a text too tall to be shown whole (as the user chat's). */
   look?: HoldLook;
+  /** A copy of an entry too tall to be shown whole, when it is not a text (the music chat's tracks). */
+  renderCopy?: HoldCopy;
 }
 
 export interface HoldLook {
@@ -52,8 +54,44 @@ export interface HoldLook {
   radius: number;
 }
 
-/** `topInset`: points at the top of `view` that are not part of the item (a child's margin). */
-export type HoldHandler = (id: string, text: string, view: View | null, look?: HoldLook, topInset?: number) => void;
+/** Drawn above the card for an item too tall to be shown whole (`longPreview` in ActionMenu). */
+export type HoldCopy = (maxHeight: number, close: () => void) => React.ReactNode;
+
+export interface HoldOptions {
+  look?: HoldLook;
+  /** Points at the top of the view that are not part of the item (a child's margin). */
+  topInset?: number;
+  renderCopy?: HoldCopy;
+}
+
+export type HoldHandler = (id: string, text: string, view: View | null, opts?: HoldOptions) => void;
+
+// ── THE HELD ITEM LIFTS, AS IN THE USER CHAT (Nov 2026) ──────────────────────────────────────────
+//
+// Reported: a held theme preview "появляется и исчезает не так, как обычный текст". In the user chat
+// the held bubble itself scales to 1.04 on `LIFT_SPRING` inside the lit cut-out (`liftStyle` in
+// useMessageGestures) and settles back as the menu closes; the menu's cut-out grows by the same
+// 1.04. Here nothing lifted the item: the cut-out grew around a still item, and only an iOS snapshot
+// (when one was taken and shown) lifted. Now `LiftView` lifts the held item the same way, on the
+// same spring, and follows the same rules: not while a snapshot or a long copy stands in for it
+// (`planned`, `still`), again if the snapshot fails, and back to 1 as the close starts.
+const LIFT_SPRING = { damping: 15, stiffness: 260, mass: 0.7 };
+const holdLiftId = makeMutable('');
+
+/** A view that lifts to 1.04 while it is the held item (see above). Measurable and snapshottable. */
+export const LiftView = React.forwardRef<View, { id: string; style?: StyleProp<ViewStyle>; children?: React.ReactNode }>(
+  function LiftView({ id, style, children }, ref) {
+    const lift = useAnimatedStyle(() => ({
+      // Always a transform, so the first lift springs from 1 rather than jumping to its target.
+      transform: [{ scale: withSpring(holdLiftId.value === id ? 1.04 : 1, LIFT_SPRING) }],
+    }));
+    return (
+      <Reanimated.View ref={ref as never} collapsable={false} style={[style, lift]}>
+        {children}
+      </Reanimated.View>
+    );
+  },
+);
 
 // Same numbers as useMessageGestures (see "LETTING GO WITHOUT MOVING CHOOSES NOTHING" there).
 const DRAG_ARM_DISTANCE = 12;
@@ -80,12 +118,20 @@ export function useLocalHold() {
   const [target, setTarget] = useState<LocalHoldTarget | null>(null);
   // The id of the entry whose snapshot is up: the live one is hidden under it.
   const [hiddenId, setHiddenId] = useState('');
-  const open = useCallback<HoldHandler>((id, text, view, look, topInset = 0) => {
+  const open = useCallback<HoldHandler>((id, text, view, opts) => {
     if (!view) return;
+    const topInset = opts?.topInset ?? 0;
     // `measure`'s page position, not `measureInWindow`: on Android the latter is minus the status
     // bar, and the finger's coordinates are the root view's, as `measure`'s are.
     view.measure((_x, _y, width, height, x, y) => {
-      setTarget({ id, text, anchor: { x, y: y + topInset, width, height: Math.max(1, height - topInset) }, node: findNodeHandle(view), look });
+      setTarget({
+        id,
+        text,
+        anchor: { x, y: y + topInset, width, height: Math.max(1, height - topInset) },
+        node: findNodeHandle(view),
+        look: opts?.look,
+        renderCopy: opts?.renderCopy,
+      });
     });
   }, []);
   const close = useCallback(() => {
@@ -99,7 +145,7 @@ export function useLocalHold() {
 }
 
 /** A whole entry that can be held: opens the menu, and the same finger can slide onto an action. */
-export function HeldView({ id, text, onHold, hidden, anchorRef, anchorTopInset, look, style, children }: {
+export function HeldView({ id, text, onHold, hidden, anchorRef, anchorTopInset, look, renderCopy, style, children }: {
   id: string;
   text: string;
   onHold: HoldHandler;
@@ -114,17 +160,18 @@ export function HeldView({ id, text, onHold, hidden, anchorRef, anchorTopInset, 
   /** See `HoldHandler`. */
   anchorTopInset?: number;
   look?: HoldLook;
+  renderCopy?: HoldCopy;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }) {
   const ref = useRef<View>(null);
   // The latest props for the JS callback, so the gesture itself can stay the same object.
-  const latest = useRef({ id, text, onHold, anchorRef, anchorTopInset, look });
-  latest.current = { id, text, onHold, anchorRef, anchorTopInset, look };
+  const latest = useRef({ id, text, onHold, anchorRef, anchorTopInset, look, renderCopy });
+  latest.current = { id, text, onHold, anchorRef, anchorTopInset, look, renderCopy };
   const start = useCallback(() => {
-    const { id: i, text: s, onHold: h, anchorRef: a, anchorTopInset: inset, look: l } = latest.current;
+    const { id: i, text: s, onHold: h, anchorRef: a, anchorTopInset: inset, look: l, renderCopy: rc } = latest.current;
     triggerHaptic('medium');
-    h(i, s, a?.current ?? ref.current, l, a?.current ? inset : 0);
+    h(i, s, a?.current ?? ref.current, { look: l, topInset: a?.current ? inset : 0, renderCopy: rc });
   }, []);
   const gesture = React.useMemo(
     () =>
@@ -197,9 +244,16 @@ export function HeldView({ id, text, onHold, hidden, anchorRef, anchorTopInset, 
   );
   return (
     <GestureDetector gesture={gesture}>
-      <View ref={ref} collapsable={false} style={[style, hidden && !anchorRef ? styles.hidden : null]}>
-        {children}
-      </View>
+      {anchorRef ? (
+        // The anchor inside lifts (a `LiftView` the caller places); the entry itself stays.
+        <View ref={ref} collapsable={false} style={style}>
+          {children}
+        </View>
+      ) : (
+        <LiftView ref={ref} id={id} style={[style, hidden ? styles.hidden : null]}>
+          {children}
+        </LiftView>
+      )}
     </GestureDetector>
   );
 }
@@ -225,6 +279,39 @@ export function LocalHoldMenu({ target, onClose, onAction, onPreview, topInset, 
   const onActionRef = useRef(onAction);
   onActionRef.current = onAction;
   const open = !!target;
+  // Set by the menu's own mount effect (it runs before this one) when a snapshot or a long copy
+  // stands in for the item, which then must not lift (see "THE HELD ITEM LIFTS").
+  const standIn = useRef(false);
+  const heldKey = target?.id ?? '';
+  useEffect(() => {
+    if (!heldKey) return;
+    // On the frame after the mount, with the menu's own open (see "THE OPEN STARTS ON THE FRAME
+    // AFTER THE MOUNT" in ActionMenu).
+    const raf = requestAnimationFrame(() => {
+      if (!standIn.current) holdLiftId.value = heldKey;
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      standIn.current = false;
+      holdLiftId.value = '';
+    };
+  }, [heldKey]);
+  const handlePreview = useCallback((state: 'planned' | 'shown' | 'failed' | 'gone' | 'still') => {
+    const id = targetRef.current?.id ?? '';
+    if (state === 'planned' || state === 'still') {
+      standIn.current = true;
+      holdLiftId.value = '';
+    } else if (state === 'failed') {
+      // Back to the lit cut-out over the live item, lifted as before.
+      standIn.current = false;
+      holdLiftId.value = id;
+    }
+    onPreview(state, id);
+  }, [onPreview]);
+  // The item settles back as the close starts, with the card.
+  const handleClosing = useCallback(() => {
+    holdLiftId.value = '';
+  }, []);
   useEffect(() => {
     if (!open) return;
     // A slide onto an action: the card animates out, then the action runs (as in the user chat).
@@ -266,7 +353,7 @@ export function LocalHoldMenu({ target, onClose, onAction, onPreview, topInset, 
         captureHeld={() => target.node}
         // A text too tall to be shown whole opens as the user chat's scrolled copy above the card,
         // not as a snapshot of the whole bubble (that is what made a long reply slow to open).
-        longPreview={target.look ? (maxHeight, closeCopy) => (
+        longPreview={target.renderCopy ?? (target.look ? (maxHeight, closeCopy) => (
           <LongMessageCopy
             message={{ text: target.text, imageUrls: [] }}
             maxHeight={maxHeight}
@@ -276,8 +363,9 @@ export function LocalHoldMenu({ target, onClose, onAction, onPreview, topInset, 
             fontSize={14}
             onTap={closeCopy}
           />
-        ) : undefined}
-        onHeldPreview={(state) => onPreview(state, target.id)}
+        ) : undefined)}
+        onHeldPreview={handlePreview}
+        onClosing={handleClosing}
         blurBackdrop
         align="end"
         top={top}

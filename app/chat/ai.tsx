@@ -25,7 +25,7 @@ import { AiActionChip, ThemePreviewCard } from '../../src/components/chat/AiActi
 import { AiCommandsMenu, MiniAppManageCard } from '../../src/components/chat/AiMiniAppMenus';
 import { SpecialChatHeader, SpecialChatEmpty, useSpecialChatHeaderHeight, type SpecialChatSuggestion } from '../../src/components/chat/SpecialChatChrome';
 import * as Clipboard from 'expo-clipboard';
-import { HeldView, LocalHoldMenu, useLocalHold, type HoldHandler, type LocalHoldAction, type LocalHoldTarget } from '../../src/components/chat/LocalHoldMenu';
+import { HeldView, LiftView, LocalHoldMenu, useLocalHold, type HoldHandler, type LocalHoldAction, type LocalHoldTarget } from '../../src/components/chat/LocalHoldMenu';
 import { useDeferredPersist } from '../../src/hooks/useDeferredPersist';
 import { triggerHaptic } from '../../src/utils/haptics';
 import { useT } from '../../src/i18n/store';
@@ -137,6 +137,10 @@ function MessageBubble({ message, onActionUpdate, onHold, hidden }: MessageBubbl
   const previewRef = useRef<View>(null);
   const bubbleColor = isUser ? theme.colors.accent.primary : (theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)');
   // The long-text copy is drawn over the dim, so an opaque colour, as the user chat's peer bubble.
+  const bubbleStyle = { backgroundColor: bubbleColor, borderRadius: 20, borderBottomRightRadius: isUser ? 6 : 20, borderBottomLeftRadius: isUser ? 20 : 6, paddingHorizontal: 14, paddingVertical: 10 };
+  const bubbleText = (
+    <FormattedText color={isUser ? '#FFFFFF' : theme.colors.text.primary} linkColor={isUser ? '#FFFFFF' : theme.colors.accent.primary} style={{ fontSize: 14, lineHeight: 20 }}>{message.content}</FormattedText>
+  );
   const look = hasPreview ? undefined : {
     color: isUser ? theme.colors.accent.primary : theme.colors.background.tertiary,
     textColor: isUser ? '#FFFFFF' : theme.colors.text.primary,
@@ -151,13 +155,16 @@ function MessageBubble({ message, onActionUpdate, onHold, hidden }: MessageBubbl
           <VerifiedBadge size={10} />
         </View>
       )}
-      <View ref={bubbleRef} collapsable={false} style={{ backgroundColor: bubbleColor, borderRadius: 20, borderBottomRightRadius: isUser ? 6 : 20, borderBottomLeftRadius: isUser ? 20 : 6, paddingHorizontal: 14, paddingVertical: 10, opacity: hidden && !hasPreview ? 0 : 1 }}>
-        <FormattedText color={isUser ? '#FFFFFF' : theme.colors.text.primary} linkColor={isUser ? '#FFFFFF' : theme.colors.accent.primary} style={{ fontSize: 14, lineHeight: 20 }}>{message.content}</FormattedText>
-      </View>
+      {/* Only the lit part lifts (`LiftView`), so a preview's text bubble above it stays still. */}
       {hasPreview ? (
-        <View ref={previewRef} collapsable={false} style={{ opacity: hidden ? 0 : 1 }}>
+        <View style={bubbleStyle}>{bubbleText}</View>
+      ) : (
+        <LiftView ref={bubbleRef} id={message.id} style={[bubbleStyle, { opacity: hidden ? 0 : 1 }]}>{bubbleText}</LiftView>
+      )}
+      {hasPreview ? (
+        <LiftView ref={previewRef} id={message.id} style={{ opacity: hidden ? 0 : 1 }}>
           {uniqueActions!.map((action, i) => <ActionBubble key={i} action={action} />)}
-        </View>
+        </LiftView>
       ) : null}
       {themeAction && themeHex ? (
         <ThemeIconCarousel
