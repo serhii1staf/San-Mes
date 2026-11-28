@@ -19,7 +19,6 @@ import { MiniAppConsentDialog } from '../../src/components/mini-apps/MiniAppCons
 import { useThemeStore, ACCENT_COLORS } from '../../src/store/themeStore';
 import { useAuthStore } from '../../src/store';
 import { useMiniAppsStore, MiniApp } from '../../src/store/miniAppsStore';
-import { useMusicStore } from '../../src/store/musicStore';
 import { sendMessage, parseActions, applyAction, toModelMessage, AIMessage, ParsedAction, getRemainingRequestsSync, saveChatHistory, loadChatHistorySync, migrateLegacyAiStorage, hasAiConsent, grantAiConsent, AI_DAILY_LIMIT } from '../../src/services/aiService';
 import { aiThemeKey, legacyAiThemeKey, preferredModeFor, splitThemeValue } from '../../src/services/aiTheme';
 import { AiActionChip, ThemePreviewCard } from '../../src/components/chat/AiActionPreview';
@@ -313,9 +312,8 @@ export default function AIChatScreen() {
   );
 
   const INPUT_BAR = 60;
-  // The floating music mini-player (MusicBottomIndicator, bottom: 102) sits over the end of the
-  // transcript while a track is loaded; reserve its height so the newest reply is not under it.
-  const musicBarShown = useMusicStore((s) => !!s.current && !s.playerOpen);
+  // No room kept for the music player any more: it is a row of the bar under the app (MusicBandRow),
+  // which the layer below already sits on, instead of a pill floating over the transcript.
   const insets = useSafeAreaInsets();
   // The bar's height while it is under the app, 0 without it (see BandFollowLayer below).
   const bandH = useBrowserBandHeight();
@@ -323,7 +321,7 @@ export default function AIChatScreen() {
   // shown their layer (BandFollowLayer `sink`) sits lower by `composerSink`, which is where the 16 pt
   // the composer used to pad by with the bar put it; nothing in the layer changes with the bar, so
   // it all glides with it instead of hopping by the difference first.
-  const LIST_BOTTOM_SPACER = INPUT_BAR + insets.bottom + (musicBarShown ? 96 : 0);
+  const LIST_BOTTOM_SPACER = INPUT_BAR + insets.bottom;
   const composerRestPad = Math.max(insets.bottom, 16);
   const composerSink = bandH > 0 ? composerRestPad - 16 : 0;
   const composerLayerTop = useBandFollowOffset(composerSink);

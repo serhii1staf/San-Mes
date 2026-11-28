@@ -1120,6 +1120,12 @@ const en: Record<string, string> = {
   'music_player.now_playing': 'Now playing',
   'music_player.preview_seconds': '30s',
   'music_player.queue_label': 'Queue',
+  // The music widget in the bar at the bottom (src/components/ui/MusicBandRow.tsx), for screen readers.
+  'music_bar.open': 'Open player',
+  'music_bar.play': 'Play',
+  'music_bar.pause': 'Pause',
+  'music_bar.next': 'Next track',
+  'music_bar.previous': 'Previous track',
 
   // ─── Playlist sheet ────────────────────────────────────────────────────
   'playlist.title': 'Playlist',

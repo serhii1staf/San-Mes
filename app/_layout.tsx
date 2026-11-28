@@ -13,7 +13,6 @@ import { fontAssets } from '../src/theme/fonts';
 import { useAuthStore } from '../src/store';
 import { BrowserMiniBar } from '../src/components/ui/BrowserMiniBar';
 import { BrowserBottomBand } from '../src/components/ui/BrowserBottomBand';
-import { MusicBottomIndicator } from '../src/components/ui/MusicBottomIndicator';
 import { MusicFullPlayer } from '../src/components/ui/MusicFullPlayer';
 import { MiniAppHost } from '../src/components/ui/MiniAppHost';
 import { Toast } from '../src/components/ui/Toast';
@@ -952,7 +951,6 @@ function RootLayout() {
       <ErrorBoundary>
       <AuthNavigationGuard>
         <BrowserMiniBar />
-        <MusicBottomIndicator />
         <MusicFullPlayer />
         <Toast />
         {/* The app's one share sheet. Every "send this to someone" action anywhere routes here through
