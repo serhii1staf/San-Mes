@@ -102,7 +102,6 @@ interface MessageBubbleProps {
 }
 
 function MessageBubble({ message, onActionUpdate, onHold, hidden }: MessageBubbleProps) {
-  const bubbleRef = useRef<View>(null);
   const theme = useTheme();
   const isUser = message.role === 'user';
   // Deduplicate actions of same type (show only last). `theme` and
@@ -131,7 +130,8 @@ function MessageBubble({ message, onActionUpdate, onHold, hidden }: MessageBubbl
     return all.find(x => x.key === themeAction.value)?.color ?? null;
   }, [themeAction]);
   return (
-    <View style={{ alignSelf: isUser ? 'flex-end' : 'flex-start', maxWidth: '82%', marginBottom: 12 }}>
+    // The whole entry is held (bubble, theme card, icon carousel), so any of it can be removed.
+    <HeldView id={message.id} text={message.content} onHold={onHold} hidden={hidden} style={{ alignSelf: isUser ? 'flex-end' : 'flex-start', maxWidth: '82%', marginBottom: 12 }}>
       {!isUser && (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 }}>
           <RNText style={{ fontSize: 14 }} allowFontScaling={false}>🤖</RNText>
@@ -139,14 +139,9 @@ function MessageBubble({ message, onActionUpdate, onHold, hidden }: MessageBubbl
           <VerifiedBadge size={10} />
         </View>
       )}
-      <Pressable
-        ref={bubbleRef}
-        delayLongPress={300}
-        onLongPress={() => onHold(message.id, message.content, bubbleRef.current)}
-        style={{ backgroundColor: isUser ? theme.colors.accent.primary : (theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)'), borderRadius: 20, borderBottomRightRadius: isUser ? 6 : 20, borderBottomLeftRadius: isUser ? 20 : 6, paddingHorizontal: 14, paddingVertical: 10, opacity: hidden ? 0 : 1 }}
-      >
+      <View style={{ backgroundColor: isUser ? theme.colors.accent.primary : (theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)'), borderRadius: 20, borderBottomRightRadius: isUser ? 6 : 20, borderBottomLeftRadius: isUser ? 20 : 6, paddingHorizontal: 14, paddingVertical: 10 }}>
         <FormattedText color={isUser ? '#FFFFFF' : theme.colors.text.primary} linkColor={isUser ? '#FFFFFF' : theme.colors.accent.primary} style={{ fontSize: 14, lineHeight: 20 }}>{message.content}</FormattedText>
-      </Pressable>
+      </View>
       {uniqueActions?.map((action, i) => <ActionBubble key={i} action={action} />)}
       {themeAction && themeHex ? (
         <ThemeIconCarousel
@@ -157,7 +152,7 @@ function MessageBubble({ message, onActionUpdate, onHold, hidden }: MessageBubbl
           onActionUpdate={onActionUpdate}
         />
       ) : null}
-    </View>
+    </HeldView>
   );
 }
 
@@ -856,17 +851,18 @@ export default function AIChatScreen() {
         return (
           // A fixed share of the width, not the content's: the card's rows (cover, name, three buttons) need
           // room, and as wide as its widest bubble the name was squeezed to «…».
-          <View style={{ alignSelf: 'flex-start', width: '94%', marginBottom: 12 }}>
+          // Held as a whole (the bubble and the card), like every other entry.
+          <HeldView id={item.id} text={item.content} onHold={openHold} hidden={hiddenId === item.id} style={{ alignSelf: 'flex-start', width: '94%', marginBottom: 12 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 }}>
               <RNText style={{ fontSize: 14 }} allowFontScaling={false}>🤖</RNText>
               <Text variant="caption" weight="semibold" style={{ fontSize: 11 }}>San AI</Text>
               <VerifiedBadge size={10} />
             </View>
-            <HeldView id={item.id} text={item.content} onHold={openHold} hidden={hiddenId === item.id} style={{ backgroundColor: theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)', borderRadius: 20, borderBottomLeftRadius: 6, paddingHorizontal: 14, paddingVertical: 10 }}>
+            <View style={{ backgroundColor: theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)', borderRadius: 20, borderBottomLeftRadius: 6, paddingHorizontal: 14, paddingVertical: 10 }}>
               <Text style={{ fontSize: 14, color: theme.colors.text.primary, lineHeight: 20 }}>{item.content}</Text>
-            </HeldView>
+            </View>
             <ManageListBubble ownerId={user?.id} onEdit={startEditFlow} onDelete={handleDeleteApp} onShare={handleShareApp} />
-          </View>
+          </HeldView>
         );
       }
       return <MemoMessageBubble message={item} onActionUpdate={handleActionUpdate} onHold={openHold} hidden={hiddenId === item.id} />;
