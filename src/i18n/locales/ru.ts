@@ -442,6 +442,14 @@ const ru: Record<string, string> = {
   'messages.fab.mini_apps': 'Мини-приложения',
   'messages.fab.ai': 'San AI',
   'messages.fab.music': 'Музыка',
+  'messages.fab.channel': 'Официальный канал',
+  'channel.title': 'San',
+  'channel.subtitle': 'официальный канал',
+  'channel.add': 'Добавить в список чатов',
+  'channel.remove': 'Убрать из списка чатов',
+  'channel.added': 'Канал добавлен в чаты',
+  'channel.removed': 'Канал убран из чатов',
+  'channel.remove_confirm': 'Убрать канал из списка чатов?',
   'messages.fab.chat_settings': 'Настройка чатов',
 
   // ─── Search tab ────────────────────────────────────────────────────────
