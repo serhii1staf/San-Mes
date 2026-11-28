@@ -268,9 +268,11 @@ interface Props {
   /** Height of the composer area at the bottom: the lit cut-out stops above it. */
   bottomInset: number;
   radius?: number;
+  /** Off for the official channel: its posts are the app's, not the user's history. */
+  canDelete?: boolean;
 }
 
-export function LocalHoldMenu({ target, onClose, onAction, onPreview, topInset, bottomInset, radius = 20 }: Props) {
+export function LocalHoldMenu({ target, onClose, onAction, onPreview, topInset, bottomInset, radius = 20, canDelete = true }: Props) {
   const t = useT();
   const { height: H } = useWindowDimensions();
   const menuRef = useRef<ActionMenuHandle>(null);
@@ -337,7 +339,7 @@ export function LocalHoldMenu({ target, onClose, onAction, onPreview, topInset, 
   const hasText = !!target.text.trim();
   const top: ActionMenuItem<LocalHoldAction>[] = [];
   if (hasText) top.push({ id: 'copy', icon: { set: 'feather', name: 'copy' }, label: t('common.copy') });
-  top.push({ id: 'delete', icon: { set: 'feather', name: 'trash-2' }, label: t('common.delete'), destructive: true });
+  if (canDelete) top.push({ id: 'delete', icon: { set: 'feather', name: 'trash-2' }, label: t('common.delete'), destructive: true });
   // A row under the cells, as the user chat has its list: the system share sheet, nothing is sent by us.
   const items: ActionMenuItem<LocalHoldAction>[] = hasText
     ? [{ id: 'share', icon: { set: 'feather', name: 'share' }, label: t('common.share') }]
