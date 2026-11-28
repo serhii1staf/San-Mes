@@ -337,6 +337,9 @@ const SURFACE_OUT = CLOSE_TIMING;
 // The held bubble's lift in the chat (`liftStyle` in useMessageGestures), so a snapshot lifts the
 // same way the live bubble does in its cut-out.
 const LIFT_SPRING = { damping: 15, stiffness: 260, mass: 0.7 };
+// How much a long item's copy grows as it comes in: a little less than a bubble's 1.04, since the
+// copy can be as wide as the screen allows.
+const COPY_LIFT = 1.02;
 // Gap between the held item and the edge of its cut-out in the dim.
 const SPOT_PAD = 6;
 
@@ -546,6 +549,8 @@ function ActionMenuInner<Id extends string>(
   const bp = useSharedValue(0);
   // The card leaving: its icons and labels, then its surface (see `contentStyle`).
   const contentOut = useSharedValue(0);
+  // A long item's copy: 0 at the item, 1 in place above the card (see `copyStyle`).
+  const copyP = useSharedValue(0);
   const surfaceOut = useSharedValue(0);
   const closing = useRef(false);
   const after = useRef<(() => void) | null>(null);
@@ -739,6 +744,7 @@ function ActionMenuInner<Id extends string>(
       // Nothing to wait for when no snapshot is taken: a long item's copy is above the blur from
       // the start, and a card with no item has nothing to show through it.
       if (frost && !plan) bp.value = withTiming(1, FROST_IN);
+      if (longCopy) copyP.value = withSpring(1, PREVIEW_SPRING);
     });
     if (!plan || plan.keyboardUp || plan.inPlace) return () => cancelAnimationFrame(raf);
     const t = setTimeout(startCard, shotDelayMs + CARD_WAIT_MS);
@@ -746,7 +752,7 @@ function ActionMenuInner<Id extends string>(
       cancelAnimationFrame(raf);
       clearTimeout(t);
     };
-  }, [p, bp, frost, plan, startCard, shotDelayMs]);
+  }, [p, bp, copyP, longCopy, frost, plan, startCard, shotDelayMs]);
   // After the commit that mounts it: a glass card waiting for the snapshot is not mounted (see below),
   // and a spring started before the mount would spend its first frames on nothing. A frame later still,
   // for the reason above.
@@ -919,13 +925,15 @@ function ActionMenuInner<Id extends string>(
           fade.value = withTiming(0, PREVIEW_FADE);
         }
       }
+      // A long item's copy goes back down to the item while it fades (see `copyStyle`).
+      if (longCopy) copyP.value = withTiming(0, PREVIEW_RETURN);
       contentOut.value = withTiming(1, CONTENT_OUT);
       surfaceOut.value = withTiming(1, SURFACE_OUT);
       c.value = withTiming(1, CLOSE_TIMING, () => {
         runOnJS(finish)();
       });
     },
-    [c, contentOut, surfaceOut, fade, finish, plan, shift, windowH, previewLift],
+    [c, contentOut, surfaceOut, fade, finish, plan, shift, windowH, previewLift, longCopy, copyP],
   );
   useImperativeHandle(ref, () => ({ dismiss }), [dismiss]);
   // A tap on a long item's copy (see `longPreview`): the copy scrolls, so it takes touches itself.
@@ -1104,18 +1112,24 @@ function ActionMenuInner<Id extends string>(
     return { x, w, y0, y1, rt: y0 > rawTop ? 0 : r, rb: y1 < rawBottom ? 0 : r };
   }, [anchor, spotlightRadius, lift, shotShown, longCopy, boundsTop, boundsBottom, plan, menuTop, menuH]);
 
-  // The copy follows the dim in (`p`) and the close out (`c`): it fades in quickly, rises from the
-  // item into place and grows the last few percent, as a short message lifts; on the close it fades
-  // and settles a little, with the card.
+  // ── A LONG ITEM'S COPY MOVES LIKE A SHORT ONE LIFTS (Nov 2026) ────────────────────────────────
+  //
+  // Reported: holding a short message the animation is smooth, a long one "очень быстрая", it pops
+  // in and out. The copy rode the dim's spring (`p`) and was fully opaque at 45 % of it, about 90 ms,
+  // and on the close it only faded on `CLOSE_TIMING`, in place. A short message instead lifts on
+  // `LIFT_SPRING` and settles back where it was; a snapshot moves on `PREVIEW_SPRING` and goes back
+  // over the item on `PREVIEW_RETURN`. The copy now has its own value, `copyP`, on those same two:
+  // it rises from the item into place and grows to the lift while it comes in over most of the
+  // spring, and on the close it goes back down to the item while it fades, so it lands where the
+  // message is.
   const copyStyle = useAnimatedStyle(() => {
     if (UI_RUNTIME_MAPPERS && !globalThis._WORKLET) {
-      return { opacity: 0, transform: [{ translateY: copyStartDY }, { scale: 0.96 }] };
+      return { opacity: 0, transform: [{ translateY: copyStartDY }, { scale: 1 }] };
     }
-    const open = Math.min(1, Math.max(0, p.value));
-    const shut = c.value;
+    const k = copyP.value;
     return {
-      opacity: interpolate(open, [0, 0.45], [0, 1], Extrapolation.CLAMP) * (1 - shut),
-      transform: [{ translateY: (1 - open) * copyStartDY }, { scale: (0.96 + 0.04 * open) * (1 - 0.03 * shut) }],
+      opacity: interpolate(k, [0, 0.7], [0, 1], Extrapolation.CLAMP),
+      transform: [{ translateY: (1 - k) * copyStartDY }, { scale: 1 + (COPY_LIFT - 1) * Math.min(1, Math.max(0, k)) }],
     };
   });
 
