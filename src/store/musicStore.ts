@@ -112,7 +112,38 @@ interface MusicState {
   toggle: () => Promise<void>;
   seek: (ms: number) => Promise<void>;
   stop: () => Promise<void>;
+  /** The next track in the queue (`musicQueue`); nothing when the current one is the last. */
+  next: () => Promise<void>;
+  /** Back to the start once past 3 s, as every player does; otherwise the previous track. */
+  previous: () => Promise<void>;
 }
+
+/**
+ * The order next / previous walk: every track surfaced in the music chat, in the order it was first
+ * seen, then anything played that is not among them. The same list the full player shows as its queue.
+ */
+export function musicQueue(s: Pick<MusicState, 'discovered' | 'recent'>): Track[] {
+  const seen = new Set<string>();
+  const out: Track[] = [];
+  for (const t of [...s.discovered, ...s.recent]) {
+    if (t && t.id && !seen.has(t.id)) {
+      seen.add(t.id);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+/** The track `step` places from the current one in the queue, or null at either end. */
+export function queueNeighbour(s: Pick<MusicState, 'discovered' | 'recent' | 'current'>, step: 1 | -1): Track | null {
+  const q = musicQueue(s);
+  const i = s.current ? q.findIndex((t) => t.id === s.current!.id) : -1;
+  if (i < 0) return step === 1 ? q[0] ?? null : null;
+  return q[i + step] ?? null;
+}
+
+/** Past this, "previous" restarts the track instead of going back one. */
+const RESTART_AFTER_MS = 3000;
 
 let sound: AudioPlayer | null = null;
 // The `playbackStatusUpdate` subscription belonging to `sound`. expo-av took the status callback as an
@@ -410,5 +441,17 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     // FIX 2: with nothing loaded, drop the bg-active audio session so the OS can
     // suspend the app. Guarded by `sound` inside the helper; next play() re-arms.
     await releaseAudioSessionIfIdle();
+  },
+
+  next: async () => {
+    const track = queueNeighbour(get(), 1);
+    if (track) await get().play(track);
+  },
+
+  previous: async () => {
+    const s = get();
+    const track = s.positionMs > RESTART_AFTER_MS ? null : queueNeighbour(s, -1);
+    if (track) await s.play(track);
+    else await s.seek(0);
   },
 }));

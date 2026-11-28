@@ -74,7 +74,10 @@ import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import { searchTracks, Track } from '../../services/musicService';
 import { useMusicStore } from '../../store/musicStore';
-import { MusicBottomIndicator } from '../../components/ui/MusicBottomIndicator';
+// The music widget is a row of the bar under the app now (MusicBandRow); it replaced the floating
+// MusicBottomIndicator pill and keeps its contract: nothing without a track, no touches while the
+// music chat is on screen.
+import { MusicBandRow } from '../../components/ui/MusicBandRow';
 
 const audioMock = () =>
   (globalThis as any).__audioMock as {
@@ -201,7 +204,7 @@ describe('Music end-to-end integration (Task 8.3)', () => {
     //    is playing).
     let renderer!: TestRenderer.ReactTestRenderer;
     await act(async () => {
-      renderer = TestRenderer.create(React.createElement(MusicBottomIndicator));
+      renderer = TestRenderer.create(React.createElement(MusicBandRow, { ink: '#000000', surface: '#FFFFFF' }));
     });
     expect(renderer.toJSON()).toBeNull();
 
@@ -319,7 +322,7 @@ describe('Music end-to-end integration (Task 8.3)', () => {
     // wrapped in act() — keeps the test runner quiet about React updates.
     let renderer!: TestRenderer.ReactTestRenderer;
     await act(async () => {
-      renderer = TestRenderer.create(React.createElement(MusicBottomIndicator));
+      renderer = TestRenderer.create(React.createElement(MusicBandRow, { ink: '#000000', surface: '#FFFFFF' }));
     });
     expect(renderer.toJSON()).toBeNull();
 

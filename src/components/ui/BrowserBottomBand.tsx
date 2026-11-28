@@ -6,9 +6,11 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useBrowserStore } from '../../store/browserStore';
 import { useMiniAppStore } from '../../store/miniAppStore';
-import { BAND_SPRING, browserBandHeight, useBrowserBandVisible } from '../../lib/browserWidget';
+import { useMusicStore } from '../../store/musicStore';
+import { BAND_SPRING, browserBandHeight, useBrowserSessionInBand, useMusicBandVisible } from '../../lib/browserWidget';
 import { setBrowserBandHeightShared } from '../../lib/browserBandShared';
 import { APP_CORNER, AppCornerCutouts, MinimizedBarRow, minimizedBarStyles, useMinimizedBarColors } from './MinimizedBarRow';
+import { MusicBandRow } from './MusicBandRow';
 import { useT } from '../../i18n/store';
 import { triggerHaptic } from '../../utils/haptics';
 
@@ -55,13 +57,29 @@ import { triggerHaptic } from '../../utils/haptics';
 export function BrowserBottomBand() {
   const t = useT();
   const insets = useSafeAreaInsets();
-  const visible = useBrowserBandVisible();
   const minimizedUrl = useBrowserStore((s) => s.minimizedUrl);
   const minimizedDomain = useBrowserStore((s) => s.minimizedDomain);
   const clearMinimized = useBrowserStore((s) => s.clearMinimized);
   const minimizedMiniApp = useBrowserStore((s) => s.isMiniApp);
 
-  const bandH = browserBandHeight(insets.bottom);
+  // ── TWO ROWS NOW: THE MUSIC WIDGET AND THE MINIMIZED SESSION (Nov 2026) ──────────────────────
+  //
+  // The music widget (MusicBandRow) is a row of this bar, above the mini app / site row when both are
+  // there. The mini app's panel lands on the BOTTOM row (MiniAppHost lays it out for one row from the
+  // bottom), which is why the session's row is the lower one.
+  const browserIn = useBrowserSessionInBand();
+  const musicIn = useMusicBandVisible();
+  const rows = (browserIn ? 1 : 0) + (musicIn ? 1 : 0);
+  const visible = rows > 0;
+  // What the bar draws: the rows it has, or, while it slides away, the ones it had.
+  const [shown, setShown] = useState({ browser: browserIn, music: musicIn });
+  useEffect(() => {
+    if (rows > 0) setShown({ browser: browserIn, music: musicIn });
+  }, [rows, browserIn, musicIn]);
+  const draw = rows > 0 ? { browser: browserIn, music: musicIn } : shown;
+  const drawRows = Math.max(1, (draw.browser ? 1 : 0) + (draw.music ? 1 : 0));
+
+  const bandH = browserBandHeight(insets.bottom, drawRows);
   // The whole moving piece: the corner cut-outs above, the gap, the bar and its safe area.
   const overlayH = APP_CORNER + bandH;
 
@@ -122,6 +140,18 @@ export function BrowserBottomBand() {
       'worklet';
       runOnJS(open)();
     });
+  // On the music row a swipe up opens the full player.
+  const openPlayer = useCallback(() => {
+    triggerHaptic('light');
+    useMusicStore.getState().openPlayer();
+  }, []);
+  const swipeUpToPlayer = Gesture.Pan()
+    .activeOffsetY(-10)
+    .failOffsetX([-24, 24])
+    .onStart(() => {
+      'worklet';
+      runOnJS(openPlayer)();
+    });
 
   const { surface, ink } = useMinimizedBarColors();
 
@@ -129,7 +159,7 @@ export function BrowserBottomBand() {
     <>
       {/* The space the bar takes from the screens above, in the root column. No colour of its own:
           until the bar has risen into it, it is the app's background, so only the bar moves. */}
-      <View style={{ height: visible ? bandH : 0 }} pointerEvents="none" />
+      <View style={{ height: visible ? browserBandHeight(insets.bottom, rows) : 0 }} pointerEvents="none" />
 
       <Animated.View
         pointerEvents={visible ? 'box-none' : 'none'}
@@ -141,16 +171,28 @@ export function BrowserBottomBand() {
         <AppCornerCutouts />
 
         <View style={[minimizedBarStyles.band, { height: bandH }]}>
-          <GestureDetector gesture={swipeUp}>
-            <Pressable
-              onPress={open}
-              accessibilityRole="button"
-              accessibilityLabel={title}
-              style={[minimizedBarStyles.surface, { backgroundColor: surface }]}
-            >
-              <MinimizedBarRow title={title} ink={ink} onClose={close} closeLabel={t('common.close')} />
-            </Pressable>
-          </GestureDetector>
+          <View style={[minimizedBarStyles.surface, { backgroundColor: surface }]}>
+            {draw.music ? (
+              <GestureDetector gesture={swipeUpToPlayer}>
+                <View>
+                  <MusicBandRow ink={ink} surface={surface} />
+                </View>
+              </GestureDetector>
+            ) : null}
+            {draw.browser ? (
+              <GestureDetector gesture={swipeUp}>
+                <Pressable
+                  onPress={open}
+                  accessibilityRole="button"
+                  accessibilityLabel={title}
+                  // The last row takes the rest of the surface, the safe area included, as before.
+                  style={styles.lastRow}
+                >
+                  <MinimizedBarRow title={title} ink={ink} onClose={close} closeLabel={t('common.close')} />
+                </Pressable>
+              </GestureDetector>
+            ) : null}
+          </View>
         </View>
       </Animated.View>
     </>
@@ -159,4 +201,5 @@ export function BrowserBottomBand() {
 
 const styles = StyleSheet.create({
   overlay: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  lastRow: { flex: 1 },
 });

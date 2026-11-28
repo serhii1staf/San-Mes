@@ -2,6 +2,7 @@ import { useContext } from 'react';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { useSettingsStore } from '../store/settingsStore';
 import { useBrowserStore } from '../store/browserStore';
+import { useMusicStore } from '../store/musicStore';
 
 /**
  * Master switch for the BOTTOM minimised-session bar (BrowserBottomBand).
@@ -40,9 +41,34 @@ export const BAND_SPRING = { damping: 32, stiffness: 260, mass: 1 } as const;
 /**
  * How much of the bottom of the window the bar takes, gap and safe area included. The safe area is
  * the bar's, not the screen's: the home indicator (on Android the navigation bar) is under the bar.
+ * `rows`: the music widget and a minimized mini app / site each take one 56 pt row of the same bar.
  */
-export function browserBandHeight(insetsBottom: number): number {
-  return BAND_TOP_GAP + BAND_CONTENT_HEIGHT + BAND_BOTTOM_EXTRA + Math.max(0, insetsBottom);
+export function browserBandHeight(insetsBottom: number, rows = 1): number {
+  return BAND_TOP_GAP + BAND_CONTENT_HEIGHT * Math.max(1, rows) + BAND_BOTTOM_EXTRA + Math.max(0, insetsBottom);
+}
+
+/**
+ * The music widget's row is in the bar while a track is loaded, except on the music chat, which has
+ * its own player (Nov 2026: it replaced the floating pill above the tab bar, «слишком старый»).
+ * Stays while the full player is open: that is a modal over everything, and keeping the row means
+ * nothing under it moves and the bar is already in place when the player closes.
+ */
+export function useMusicBandVisible(): boolean {
+  return useMusicStore((s) => !!s.current && !s.inMusicChat);
+}
+
+/** The minimized mini app / site's row: a session is minimized and the bar is the chosen widget. */
+export function useBrowserSessionInBand(): boolean {
+  const position = useEffectiveBrowserWidgetPosition();
+  const present = useBrowserStore((s) => !!s.minimizedUrl);
+  return present && position === 'bottom';
+}
+
+/** How many rows the bar has now: 0 (no bar), 1 or 2. */
+export function useBandRows(): number {
+  const browser = useBrowserSessionInBand();
+  const music = useMusicBandVisible();
+  return (browser ? 1 : 0) + (music ? 1 : 0);
 }
 
 /**
@@ -58,15 +84,14 @@ export function useEffectiveBrowserWidgetPosition(): 'top' | 'bottom' {
 }
 
 /**
- * Whether the bottom bar is in the layout: a session is minimized and the bar is the chosen widget.
+ * Whether the bottom bar is in the layout: a minimized session with the bar as its widget, or the
+ * music widget, or both.
  *
- * The bar and every screen that reads this follow the same store, so they change in the same
+ * The bar and every screen that reads this follow the same stores, so they change in the same
  * commit: the screens above never see the bar's space and their own padding disagree.
  */
 export function useBrowserBandVisible(): boolean {
-  const position = useEffectiveBrowserWidgetPosition();
-  const present = useBrowserStore((s) => !!s.minimizedUrl);
-  return present && position === 'bottom';
+  return useBandRows() > 0;
 }
 
 /**
@@ -86,7 +111,8 @@ function useInsetsBottom(): number {
  */
 export function useBrowserBandHeight(): number {
   const bottom = useInsetsBottom();
-  return useBrowserBandVisible() ? browserBandHeight(bottom) : 0;
+  const rows = useBandRows();
+  return rows > 0 ? browserBandHeight(bottom, rows) : 0;
 }
 
 /**

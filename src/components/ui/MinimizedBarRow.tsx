@@ -16,10 +16,10 @@ export const BAR_CORNER = 25;
 /** Telegram's `bottomEdgeCornerRadius`: the bottom corners of the screen resting on the bar. */
 export const APP_CORNER = 30;
 /** The area at the left that closes, as in Telegram's tap handler (`location.x < 48`). */
-const CLOSE_SIDE = 56;
+export const CLOSE_SIDE = 56;
 
-/** Telegram's close glyph: two 2 pt strokes with round caps in a 14 pt square. */
-function CloseGlyph({ color }: { color: string }) {
+/** Telegram's close glyph: two 2 pt strokes with round caps in a 14 pt square. The music row uses it too. */
+export function CloseGlyph({ color }: { color: string }) {
   const inset = 1.35;
   return (
     <Svg width={14} height={14}>
