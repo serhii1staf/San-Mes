@@ -11,7 +11,7 @@ import { bottomScrimColorsStrong, composerScrimHeight, SCRIM_LOCATIONS } from '.
 import { BlurView } from '../../src/components/ui/AppBlurView';
 import { useTheme } from '../../src/theme';
 import { Text } from '../../src/components/ui';
-import { useLiquidGlassActive, NativeGlassView, GlassBg } from '../../src/components/ui/LiquidGlass';
+import { useLiquidGlassActive, NativeGlassView } from '../../src/components/ui/LiquidGlass';
 import { FormattedText } from '../../src/components/ui/FormattedText';
 import { VerifiedBadge } from '../../src/components/ui/VerifiedBadge';
 import { EmojiPickerModal } from '../../src/components/ui/EmojiPickerModal';
@@ -22,6 +22,7 @@ import { useMiniAppsStore, MiniApp } from '../../src/store/miniAppsStore';
 import { sendMessage, parseActions, applyAction, toModelMessage, AIMessage, ParsedAction, getRemainingRequestsSync, saveChatHistory, loadChatHistorySync, migrateLegacyAiStorage, hasAiConsent, grantAiConsent, AI_DAILY_LIMIT } from '../../src/services/aiService';
 import { aiThemeKey, legacyAiThemeKey, preferredModeFor, splitThemeValue } from '../../src/services/aiTheme';
 import { AiActionChip, ThemePreviewCard } from '../../src/components/chat/AiActionPreview';
+import { AiCommandsMenu, MiniAppManageCard } from '../../src/components/chat/AiMiniAppMenus';
 import { SpecialChatHeader, SpecialChatEmpty, useSpecialChatHeaderHeight, type SpecialChatSuggestion } from '../../src/components/chat/SpecialChatChrome';
 import { useDeferredPersist } from '../../src/hooks/useDeferredPersist';
 import { triggerHaptic } from '../../src/utils/haptics';
@@ -30,7 +31,6 @@ import { showToast } from '../../src/store/toastStore';
 import { ThemeIconCarousel } from '../../src/components/pixel-icons/ThemeIconCarousel';
 import { buildMiniAppShareUrl } from '../../src/utils/miniAppShare';
 import { useChatKeyboardMode } from '../../src/hooks/useChatKeyboardMode';
-import { emojiTextStyle } from '../../src/components/ui/emojiText';
 import { useScreenMountMark } from '../../src/hooks/useScreenMountMark';
 
 // Enable LayoutAnimation on Android (no-op on iOS).
@@ -203,7 +203,6 @@ interface ManageListBubbleProps {
 }
 
 function ManageListBubble({ ownerId, onEdit, onDelete, onShare }: ManageListBubbleProps) {
-  const theme = useTheme();
   const t = useT();
   // Live selector so creating / deleting elsewhere updates this bubble
   // without us having to invalidate it from the parent.
@@ -212,44 +211,21 @@ function ManageListBubble({ ownerId, onEdit, onDelete, onShare }: ManageListBubb
     () => (ownerId ? apps.filter((a) => a.creator_id === ownerId) : []),
     [apps, ownerId],
   );
-
-  if (myApps.length === 0) {
-    return (
-      <View style={{ marginTop: 4, backgroundColor: theme.isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12 }}>
-        <Text variant="caption" color={theme.colors.text.tertiary} style={{ fontSize: 12, lineHeight: 18 }}>{t('ai_chat.manage.empty')}</Text>
-      </View>
-    );
-  }
+  const labels = useMemo(() => ({ share: t('common.share'), edit: t('common.edit'), delete: t('common.delete') }), [t]);
+  const byId = useCallback((id: string) => myApps.find((a) => a.id === id), [myApps]);
 
   return (
-    <View style={{ marginTop: 4, backgroundColor: theme.colors.background.elevated, borderRadius: 16, borderWidth: 1, borderColor: theme.colors.border.light, overflow: 'hidden' }}>
-      <Text variant="caption" weight="semibold" style={{ paddingHorizontal: 12, paddingTop: 10, paddingBottom: 6, fontSize: 11, color: theme.colors.text.tertiary }}>{t('ai_chat.manage.title')}</Text>
-      {myApps.map((app, i) => (
-        <View key={app.id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 12, borderTopWidth: i === 0 ? 0 : 0.5, borderTopColor: theme.colors.border.light }}>
-          <View style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: theme.colors.accent.primary + '12', alignItems: 'center', justifyContent: 'center', overflow: 'visible' }}>
-            <RNText style={emojiTextStyle(18)} allowFontScaling={false}>{app.emoji}</RNText>
-          </View>
-          <View style={{ flex: 1, marginLeft: 10 }}>
-            <Text variant="caption" weight="semibold" numberOfLines={1} style={{ fontSize: 13 }}>{app.name}</Text>
-            {app.description ? (
-              <Text variant="caption" color={theme.colors.text.tertiary} numberOfLines={1} style={{ fontSize: 11, marginTop: 1 }}>{app.description}</Text>
-            ) : null}
-          </View>
-          <Pressable onPress={() => onShare(app)} hitSlop={8} style={{ padding: 6, marginLeft: 4 }}>
-            <Feather name="share-2" size={14} color={theme.colors.text.secondary} />
-          </Pressable>
-          <Pressable onPress={() => onEdit(app)} hitSlop={8} style={{ padding: 6 }}>
-            <Feather name="edit-2" size={14} color={theme.colors.text.secondary} />
-          </Pressable>
-          <Pressable onPress={() => onDelete(app)} hitSlop={8} style={{ padding: 6 }}>
-            <Feather name="trash-2" size={14} color="#FF3B30" />
-          </Pressable>
-        </View>
-      ))}
-    </View>
+    <MiniAppManageCard
+      apps={myApps}
+      title={t('ai_chat.manage.title')}
+      emptyText={t('ai_chat.manage.empty')}
+      labels={labels}
+      onShare={(id) => { const a = byId(id); if (a) onShare(a); }}
+      onEdit={(id) => { const a = byId(id); if (a) onEdit(a); }}
+      onDelete={(id) => { const a = byId(id); if (a) onDelete(a); }}
+    />
   );
 }
-
 // Stable FlatList props hoisted to module scope so their identity never
 // changes across screen re-renders. Each keystroke re-renders AIChatScreen;
 // keeping keyExtractor + the contentContainer style constant avoids FlatList
@@ -852,7 +828,9 @@ export default function AIChatScreen() {
       // creates / edits / deletes triggered elsewhere in the app.
       if (item.kind === 'manage_list') {
         return (
-          <View style={{ alignSelf: 'flex-start', maxWidth: '88%', marginBottom: 12 }}>
+          // A fixed share of the width, not the content's: the card's rows (cover, name, three buttons) need
+          // room, and as wide as its widest bubble the name was squeezed to «…».
+          <View style={{ alignSelf: 'flex-start', width: '94%', marginBottom: 12 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 }}>
               <RNText style={{ fontSize: 14 }} allowFontScaling={false}>🤖</RNText>
               <Text variant="caption" weight="semibold" style={{ fontSize: 11 }}>San AI</Text>
@@ -979,29 +957,9 @@ export default function AIChatScreen() {
           like the user chat. Rides the keyboard on `riseStyle` (see there). */}
       <Reanimated.View style={[{ position: 'absolute', left: 0, right: 0, bottom: 0 }, riseStyle]}>
         <View style={[{ paddingHorizontal: 16, paddingTop: 8 }, inputPadStyle]}>
-          {/* Commands drawer — anchored ABOVE the input row, slides in via
-              LayoutAnimation when toggled. Same pattern as Music chat. */}
-          {commandsOpen ? (
-            <View style={{ marginBottom: 8, borderRadius: 18, overflow: 'hidden', ...(glassActive ? { borderWidth: 0 } : { backgroundColor: theme.colors.background.elevated, borderWidth: 1, borderColor: theme.colors.border.light }) }}>
-              {glassActive ? <GlassBg borderRadius={18} colorScheme={theme.isDark ? 'dark' : 'light'} /> : null}
-              {COMMANDS.map((c, i) => (
-                <Pressable
-                  key={c.id}
-                  onPress={() => runCommand(c.id)}
-                  style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 14, borderTopWidth: i === 0 ? 0 : 0.5, borderTopColor: theme.colors.border.light }}
-                >
-                  <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: theme.colors.accent.primary + '15', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}>
-                    <Feather name={c.icon as any} size={15} color={theme.colors.accent.primary} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text variant="caption" weight="semibold" style={{ fontSize: 13 }}>{c.label}</Text>
-                    <Text variant="caption" color={theme.colors.text.tertiary} numberOfLines={1} style={{ fontSize: 11, marginTop: 1 }}>{c.description}</Text>
-                  </View>
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-
+          {/* Commands drawer: rises from below its place on a spring and settles over the input, and goes
+              back down faster (AiMiniAppMenus). */}
+          <AiCommandsMenu open={commandsOpen} commands={COMMANDS} onPick={(id) => runCommand(id as CommandId)} glass={glassActive} />
           <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
             {/* Commands button — same VISUAL height as the input bubble (40px),
                 width animates between full label and icon-only via a single

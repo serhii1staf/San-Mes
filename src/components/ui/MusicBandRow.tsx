@@ -15,20 +15,14 @@
  * Tap the cover or the title (or swipe up) for the full player, × to stop, the three to control.
  * «Back» restarts the track past 3 s, as every player does.
  *
- * ── THE COLOUR IS THE PROGRESS (Nov 2026, second pass) ───────────────────────────────────────────
+ * ── NO PROGRESS BAR IN THE WIDGET (Nov 2026) ────────────────────────────────────────────────────
  *
- * Reported: the cover's glow stopped at the thin progress line and did not reach the strip under it
- * (the bar's safe-area part), and the line itself was redundant. Now there is no line: the cover's
- * colour (the cover, blurred once, faded into the bar's surface) is a layer that slides in from the
- * left as the track plays, so the widget fills with the cover's colour as the song goes, with a soft
- * leading edge. It starts a little in (the cover's glow is there from the first second) and has
- * covered the row by the end. The layer fills the whole surface, the strip under the row included.
- *
- * Cost: the layer is one translateX on the native driver (a `renderToHardwareTexture` layer on
- * Android), glided over the 500 ms between position updates; only `ProgressWash` re-renders on them.
+ * It had a thin line, then the cover's colour sliding in as the progress; the owner rejected both as
+ * ugly («по самому дизайну выглядит слишком ужасно»). The position is in the full player (its slider);
+ * the widget is the still glow of the cover, over the whole surface, the strip under the row included.
  */
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../../theme';
@@ -46,47 +40,24 @@ const COVER = 36;
 const PLAY = 40;
 const SIDE_BUTTON = 40;
 
-/** Where the colour's leading edge is at 0% of the track, and how far it travels (fractions of the width). */
-const WASH_START = 0.55;
-const WASH_SPAN = 0.75;
-/** The colour layer is this much wider than the bar: its left edge stays off screen at the end. */
-const WASH_LAYER = 1.4;
-
 /**
- * The cover's colour as a layer that fills in from the left as the track plays. The leading edge is the
- * layer's right end, which the gradient fades fully into the bar's surface, so it has no hard line.
+ * The cover's colour, still: the cover blurred once, spread from behind the cover across the surface and
+ * faded into it by a gradient, so the controls sit on the plain surface. Fills the whole surface, the
+ * strip under the row included.
  */
-const ProgressWash = memo(function ProgressWash({ uri, surface }: { uri: string | undefined | null; surface: string }) {
-  const { width } = useWindowDimensions();
-  const positionMs = useMusicStore((s) => s.positionMs);
-  const durationMs = useMusicStore((s) => s.durationMs);
-  const p = durationMs > 0 ? Math.min(1, Math.max(0, positionMs / durationMs)) : 0;
-  const layerW = Math.round(width * WASH_LAYER);
-  const target = width * (WASH_START + WASH_SPAN * p);
-
-  // Starts where the track is, so opening the screen does not sweep it in from nothing.
-  const edge = useRef<Animated.Value | null>(null);
-  if (!edge.current) edge.current = new Animated.Value(target);
-  useEffect(() => {
-    Animated.timing(edge.current as Animated.Value, { toValue: target, duration: 500, easing: Easing.linear, useNativeDriver: true }).start();
-  }, [target]);
-
-  const colors = useMemo(() => [surface + '4D', surface + '80', surface] as const, [surface]);
-  const translateX = useMemo(() => Animated.add(edge.current as Animated.Value, -layerW), [layerW]);
-
+const CoverGlow = memo(function CoverGlow({ uri, surface }: { uri: string | undefined | null; surface: string }) {
+  const colors = useMemo(() => [surface + '59', surface + 'D9', surface] as const, [surface]);
   return (
     <View pointerEvents="none" style={styles.washClip}>
-      <Animated.View renderToHardwareTextureAndroid style={[styles.washLayer, { width: layerW, transform: [{ translateX }] }]}>
-        {uri ? <CachedImage uri={uri} style={styles.washImage} resizeMode="cover" proxyWidth={48} blurRadius={24} /> : null}
-        <LinearGradient colors={colors} locations={[0, 0.6, 1]} start={{ x: 0, y: 0.5 }} end={{ x: 1, y: 0.5 }} style={StyleSheet.absoluteFill} />
-      </Animated.View>
+      {uri ? <CachedImage uri={uri} style={styles.washImage} resizeMode="cover" proxyWidth={48} blurRadius={24} /> : null}
+      <LinearGradient colors={colors} locations={[0, 0.42, 0.72]} start={{ x: 0, y: 0.5 }} end={{ x: 1, y: 0.5 }} style={StyleSheet.absoluteFill} />
     </View>
   );
 });
 
 /**
  * `fill`: this is the bar's last row, so it takes the whole rest of the surface (the safe area under
- * the row included) and the colour fills that too; otherwise it is one 56 pt row.
+ * the row included) and the glow fills that too; otherwise it is one 56 pt row.
  */
 export const MusicBandRow = memo(function MusicBandRow({ ink, surface, fill = false }: { ink: string; surface: string; fill?: boolean }) {
   const theme = useTheme();
@@ -135,7 +106,7 @@ export const MusicBandRow = memo(function MusicBandRow({ ink, surface, fill = fa
 
   return (
     <View style={fill ? styles.rowFill : styles.row} pointerEvents={visible ? 'box-none' : 'none'}>
-      <ProgressWash uri={track.artwork} surface={surface} />
+      <CoverGlow uri={track.artwork} surface={surface} />
 
       <View style={styles.controls} pointerEvents="box-none">
         <Pressable onPress={close} hitSlop={4} accessibilityRole="button" accessibilityLabel={t('common.close')} style={styles.close}>
@@ -184,7 +155,6 @@ const styles = StyleSheet.create({
   rowFill: { flex: 1 },
   controls: { height: BAND_CONTENT_HEIGHT, flexDirection: 'row', alignItems: 'center', paddingRight: 8 },
   washClip: { ...StyleSheet.absoluteFillObject, overflow: 'hidden' },
-  washLayer: { position: 'absolute', left: 0, top: 0, bottom: 0 },
   // Taller than the bar and past it, so the blur's soft border stays outside what is seen.
   washImage: { position: 'absolute', left: -40, right: -40, top: -60, bottom: -60, opacity: 0.65 },
   close: { width: CLOSE_SIDE, height: BAND_CONTENT_HEIGHT, alignItems: 'center', justifyContent: 'center' },
