@@ -174,8 +174,9 @@ export function BrowserBottomBand() {
           <View style={[minimizedBarStyles.surface, { backgroundColor: surface }]}>
             {draw.music ? (
               <GestureDetector gesture={swipeUpToPlayer}>
-                <View>
-                  <MusicBandRow ink={ink} surface={surface} />
+                {/* Alone in the bar it takes the whole surface, so the colour reaches the strip under the row. */}
+                <View style={draw.browser ? undefined : styles.lastRow}>
+                  <MusicBandRow ink={ink} surface={surface} fill={!draw.browser} />
                 </View>
               </GestureDetector>
             ) : null}
