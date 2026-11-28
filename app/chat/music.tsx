@@ -22,6 +22,9 @@ import { triggerHaptic } from '../../src/utils/haptics';
 import { useT } from '../../src/i18n/store';
 import { useChatKeyboardMode } from '../../src/hooks/useChatKeyboardMode';
 import { useScreenMountMark } from '../../src/hooks/useScreenMountMark';
+import * as Clipboard from 'expo-clipboard';
+import { showToast } from '../../src/store/toastStore';
+import { HeldView, LocalHoldMenu, useLocalHold, type LocalHoldAction, type LocalHoldTarget } from '../../src/components/chat/LocalHoldMenu';
 import { useDeferredPersist } from '../../src/hooks/useDeferredPersist';
 
 interface MusicMessage { id: string; query: string; track?: Track | null; tracks?: Track[]; ts: number }
@@ -286,6 +289,15 @@ export default function MusicChatScreen() {
 
   const invertedData = useMemo(() => [...messages].reverse(), [messages]);
 
+  // Hold menu: Copy the query, or Delete the entry from this device's history only.
+  const { target: holdTarget, open: openHold, close: closeHold } = useLocalHold();
+  const handleHoldAction = useCallback((action: LocalHoldAction, target: LocalHoldTarget) => {
+    if (action === 'copy') {
+      Clipboard.setStringAsync(target.text).then(() => showToast(t('toast.copied'), 'check')).catch(() => {});
+    } else {
+      setMessages((prev) => prev.filter((m) => m.id !== target.id));
+    }
+  }, [t]);
   const renderItem = useCallback(({ item, index }: { item: MusicMessage; index: number }) => {
     const tracks: Track[] = item.tracks && item.tracks.length
       ? item.tracks
@@ -294,7 +306,7 @@ export default function MusicChatScreen() {
     const done = item.tracks !== undefined || item.track !== undefined;
     const isNewestResults = index === 0 && hasResults;
     return (
-      <View style={{ marginBottom: 12 }}>
+      <HeldView id={item.id} text={item.query} onHold={openHold} style={{ marginBottom: 12 }}>
         {/* User query bubble — rendered only when query is non-empty so the
             "Очистить текст" command can hide all queries at once. */}
         {item.query ? (
@@ -327,9 +339,9 @@ export default function MusicChatScreen() {
             <Text variant="caption" color={theme.colors.text.tertiary}>{t('music_chat.searching')}</Text>
           </View>
         )}
-      </View>
+      </HeldView>
     );
-  }, [theme, t]);
+  }, [theme, t, openHold]);
 
   // Stable keyExtractor — FlatList re-keys/re-renders less when the reference
   // is stable across the per-keystroke re-renders of this screen.
@@ -560,6 +572,7 @@ export default function MusicChatScreen() {
       </Reanimated.View>
       </BandFollowLayer>
 
+      <LocalHoldMenu target={holdTarget} onClose={closeHold} onAction={handleHoldAction} />
       <AuthorInfoModal visible={!!authorTrack} track={authorTrack} onClose={() => setAuthorTrack(null)} />
       <PlaylistSheet visible={playlistOpen} tracks={allUniqueTracks} onClose={() => setPlaylistOpen(false)} />
     </View>

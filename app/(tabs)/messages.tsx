@@ -2802,8 +2802,18 @@ function ComposeMenu({
   const borderColor = theme.colors.border.light;
   const accent = theme.colors.accent.primary;
 
+  // ── THE SHEET LEAVES IN ONE COMMIT, THEN THE SCREEN OPENS (Nov 2026) ─────────────────────────────
+  //
+  // Reported: picking a section (AI, music, mini-apps) left the menu on screen, lagging, while the new
+  // screen opened. The sheet closed with its 250 ms slide-down on Reanimated values, which register no
+  // interaction handle, so runAfterInteractions ran at once and the push landed on the sheet's exit
+  // frames: two transitions, one of them a native Modal, fighting. The sheet has a mode for exactly this
+  // handoff (exitInstantRef, see SlideUpSheet): gone in a single commit, no animation, so the
+  // navigator's push is the only thing moving.
+  const exitInstantRef = useRef(false);
   const navigate = useCallback(
     (action: () => void) => {
+      exitInstantRef.current = true;
       onClose();
       // Defer the route push until React has committed the closed state, so the new
       // screen's mount work never lands on the sheet's exit frames.
@@ -2813,7 +2823,7 @@ function ComposeMenu({
   );
 
   return (
-    <SlideUpSheet visible={open} onClose={onClose}>
+    <SlideUpSheet visible={open} onClose={onClose} exitInstantRef={exitInstantRef}>
       <View style={styles.composeList}>
         <FabMenuItem
           icon="grid-view"
