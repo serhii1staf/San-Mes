@@ -1,5 +1,5 @@
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
-import { View, Pressable, TextInput, FlatList, ActivityIndicator, Platform, LayoutAnimation, UIManager, Alert, Animated, InteractionManager, StyleSheet } from 'react-native';
+import { View, Pressable, TextInput, FlatList, ActivityIndicator, Platform, LayoutAnimation, UIManager, Alert, Animated, InteractionManager, StyleSheet, Share } from 'react-native';
 import Reanimated from 'react-native-reanimated';
 import { useKeyboardRiseStyle } from '../../src/hooks/useKeyboardFrames';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -290,9 +290,11 @@ export default function MusicChatScreen() {
   const invertedData = useMemo(() => [...messages].reverse(), [messages]);
 
   // Hold menu: Copy the query, or Delete the entry from this device's history only.
-  const { target: holdTarget, open: openHold, close: closeHold } = useLocalHold();
+  const { target: holdTarget, open: openHold, close: closeHold, hiddenId, onPreview } = useLocalHold();
   const handleHoldAction = useCallback((action: LocalHoldAction, target: LocalHoldTarget) => {
-    if (action === 'copy') {
+    if (action === 'share') {
+      Share.share({ message: target.text }).catch(() => {});
+    } else if (action === 'copy') {
       Clipboard.setStringAsync(target.text).then(() => showToast(t('toast.copied'), 'check')).catch(() => {});
     } else {
       setMessages((prev) => prev.filter((m) => m.id !== target.id));
@@ -306,7 +308,7 @@ export default function MusicChatScreen() {
     const done = item.tracks !== undefined || item.track !== undefined;
     const isNewestResults = index === 0 && hasResults;
     return (
-      <HeldView id={item.id} text={item.query} onHold={openHold} style={{ marginBottom: 12 }}>
+      <HeldView id={item.id} text={item.query} onHold={openHold} hidden={hiddenId === item.id} style={{ marginBottom: 12 }}>
         {/* User query bubble — rendered only when query is non-empty so the
             "Очистить текст" command can hide all queries at once. */}
         {item.query ? (
@@ -341,7 +343,7 @@ export default function MusicChatScreen() {
         )}
       </HeldView>
     );
-  }, [theme, t, openHold]);
+  }, [theme, t, openHold, hiddenId]);
 
   // Stable keyExtractor — FlatList re-keys/re-renders less when the reference
   // is stable across the per-keystroke re-renders of this screen.
@@ -572,7 +574,7 @@ export default function MusicChatScreen() {
       </Reanimated.View>
       </BandFollowLayer>
 
-      <LocalHoldMenu target={holdTarget} onClose={closeHold} onAction={handleHoldAction} />
+      <LocalHoldMenu target={holdTarget} onClose={closeHold} onAction={handleHoldAction} onPreview={onPreview} topInset={headerHeight} bottomInset={LIST_BOTTOM_SPACER + bandH} radius={18} />
       <AuthorInfoModal visible={!!authorTrack} track={authorTrack} onClose={() => setAuthorTrack(null)} />
       <PlaylistSheet visible={playlistOpen} tracks={allUniqueTracks} onClose={() => setPlaylistOpen(false)} />
     </View>
