@@ -1,17 +1,38 @@
-import React, { useRef, useCallback, useState } from 'react';
-import { View, Modal, Pressable, StyleSheet, Animated, PanResponder, ScrollView, Dimensions } from 'react-native';
-import { ModalStatusBar } from './ModalStatusBar';
+import React, { useRef, useCallback, useEffect, useMemo, useState } from 'react';
+import { View, Pressable, StyleSheet, Animated, Easing, PanResponder, PixelRatio, ScrollView, Dimensions, BackHandler } from 'react-native';
+import type { LayoutChangeEvent } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../theme';
 import { Text } from './Text';
 import { CachedImage } from './CachedImage';
 import { useMusicStore } from '../../store/musicStore';
+import { useBrowserStore } from '../../store/browserStore';
 import { Track } from '../../services/musicService';
 import { triggerHaptic } from '../../utils/haptics';
 import { useT } from '../../i18n/store';
+import { browserBandHeight, useBandRows, useBrowserSessionInBand } from '../../lib/browserWidget';
+import { APP_CORNER, AppCornerCutouts, MinimizedBarRow, minimizedBarStyles, useMinimizedBarColors } from './MinimizedBarRow';
+import { MusicBandRow } from './MusicBandRow';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+
+// ── Opens and closes exactly like the mini app (Nov 2026) ────────────────────────────────────────
+//
+// Reported: tapping the music widget opened a modal sheet over a dimmed screen, which hid the clock and
+// battery, and a widget that opens one way and a mini app that opens another is odd. «Абсолютно так же,
+// как мини-приложение, и сворачивается так же».
+//
+// So this is the mini app's panel (MiniAppHost.tsx), not a Modal: a panel that covers the screen,
+// rising out of the bar on one `progress` value (1 covering the screen, 0 on the bar), with a copy of
+// the bar on its top edge that fades as it rises and fades in as it comes back down, the screen's
+// bottom corners rounded over it, the same curve and durations. Being no Modal, the status bar (the
+// clock, the battery) stays. A swipe down on the header follows the finger on the same value and lets go
+// to the bar or back up; the hardware back button minimizes it.
+const OPEN = { duration: 560, easing: Easing.bezier(0.22, 1, 0.36, 1) };
+const CLOSE = { duration: 460, easing: Easing.bezier(0.22, 1, 0.36, 1) };
+/** After landing on the bar, how long the panel waits before it leaves: the bar shows the same pixels. */
+const LAND_MS = 60;
 
 function fmt(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -29,28 +50,32 @@ function fmt(ms: number): string {
 //   - Track-row list is a plain map (recents capped at 12) — no FlatList
 //     overhead is needed at this size.
 
-const PLAYER_TOP = 60; // sheet starts this far below the top edge
 const SLIDER_HPAD = 24;
 const SLIDER_THUMB = 14;
 const SLIDER_TRACK_H = 4;
 const SLIDER_AREA_H = 32;
 
-// Lightweight outer component — subscribes ONLY to `playerOpen`. The heavy
-// content with its 500ms-cadence positionMs subscription is only mounted when
-// the player is actually open. Before this split the root tree re-rendered
-// every 500ms while music played, even with the player dismissed.
+// Lightweight outer component — subscribes ONLY to `playerOpen` and whether a track is loaded. The
+// heavy content with its 500ms-cadence positionMs subscription is only mounted while the player is
+// open or on its way back to the bar. Before this split the root tree re-rendered every 500ms while
+// music played, even with the player dismissed.
 export function MusicFullPlayer() {
   const playerOpen = useMusicStore((s) => s.playerOpen);
-  if (!playerOpen) return null;
-  return <MusicFullPlayerContent />;
+  const hasTrack = useMusicStore((s) => !!s.current);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    if (playerOpen && hasTrack) setMounted(true);
+  }, [playerOpen, hasTrack]);
+  const onGone = useCallback(() => setMounted(false), []);
+  if (!mounted) return null;
+  return <MusicFullPlayerContent open={playerOpen && hasTrack} onGone={onGone} />;
 }
 
-function MusicFullPlayerContent() {
+function MusicFullPlayerContent({ open, onGone }: { open: boolean; onGone: () => void }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const t = useT();
 
-  const playerOpen = useMusicStore((s) => s.playerOpen);
   const closePlayer = useMusicStore((s) => s.closePlayer);
   const current = useMusicStore((s) => s.current);
   const recent = useMusicStore((s) => s.recent);
@@ -62,57 +87,93 @@ function MusicFullPlayerContent() {
   const seek = useMusicStore((s) => s.seek);
   const play = useMusicStore((s) => s.play);
 
-  // Slide animation. translateY=0 → fully open. translateY=SCREEN_HEIGHT → off-screen.
-  // The component is now only mounted when the player is open, so the entry
-  // spring runs once on mount.
-  const slide = useRef(new Animated.Value(SCREEN_HEIGHT)).current;
-  const dragY = useRef(new Animated.Value(0)).current;
-  const closing = useRef(false);
-
-  React.useEffect(() => {
-    closing.current = false;
-    slide.setValue(SCREEN_HEIGHT);
-    dragY.setValue(0);
-    Animated.spring(slide, { toValue: 0, useNativeDriver: true, tension: 65, friction: 12 }).start();
+  // ── The panel and the bar it rises from (see the note at the top) ──────────────────────────────
+  // The bar's rows now: the music row, and the minimized mini app / site's under it when there is one.
+  const bandRows = Math.max(1, useBandRows());
+  const browserInBand = useBrowserSessionInBand();
+  const browserTitle = useBrowserStore((s) => s.minimizedDomain) || (useBrowserStore.getState().isMiniApp ? '' : t('browser.pill_default'));
+  const bandH = browserBandHeight(insets.bottom, bandRows);
+  // The panel's height is the root's, which the bar is laid out from as well.
+  const [hostH, setHostH] = useState(0);
+  const hostHRef = useRef(0);
+  const onPanelLayout = useCallback((e: LayoutChangeEvent) => {
+    const h = e.nativeEvent.layout.height;
+    if (h > 0 && Math.abs(h - hostHRef.current) >= 0.5) {
+      hostHRef.current = h;
+      setHostH(h);
+    }
   }, []);
+  // The bar's top, on the pixel grid where layout puts it, so the panel's edge meets the copy's exactly.
+  const barTop = PixelRatio.roundToNearestPixel(Math.max(1, (hostH || SCREEN_HEIGHT) - bandH));
+  const barTopRef = useRef(barTop);
+  barTopRef.current = barTop;
 
-  const animateClose = useCallback(() => {
-    if (closing.current) return;
-    closing.current = true;
-    Animated.timing(slide, { toValue: SCREEN_HEIGHT, duration: 240, useNativeDriver: true }).start(() => {
-      closePlayer();
+  // 1: the panel covers the screen. 0: its top is the bar's top. Starts on the bar and rises from it.
+  const progress = useRef(new Animated.Value(0)).current;
+  const motion = useMemo(() => ({
+    panelY: progress.interpolate({ inputRange: [0, 1], outputRange: [barTop, 0] }),
+    // The copy is laid out where the bar is, so at 0 it is the bar's pixels; above that it rides the
+    // panel's top edge.
+    copyY: progress.interpolate({ inputRange: [0, 1], outputRange: [0, -barTop] }),
+    copyOpacity: progress.interpolate({ inputRange: [0, 0.6], outputRange: [1, 0], extrapolate: 'clamp' }),
+    // The rounded corners it gives the screen above its edge, only while it is between screen and bar.
+    cornersOpacity: progress.interpolate({ inputRange: [0, 0.98, 1], outputRange: [1, 1, 0], extrapolate: 'clamp' }),
+  }), [progress, barTop]);
+
+  const landTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (landTimer.current) { clearTimeout(landTimer.current); landTimer.current = null; }
+    if (open) {
+      Animated.timing(progress, { toValue: 1, ...OPEN, useNativeDriver: true }).start();
+      return;
+    }
+    Animated.timing(progress, { toValue: 0, ...CLOSE, useNativeDriver: true }).start(({ finished }) => {
+      if (finished) landTimer.current = setTimeout(onGone, LAND_MS);
     });
-  }, [closePlayer, slide]);
+  }, [open, progress, onGone]);
+  useEffect(() => () => { if (landTimer.current) clearTimeout(landTimer.current); }, []);
 
-  // Drag-down on the header dismisses the player. We grab the gesture
-  // aggressively (small dy threshold, generous header tap area) so the user's
-  // first downward flick reliably dismisses.
+  // Minimizing: to the bar, playback goes on.
+  const animateClose = useCallback(() => {
+    closePlayer();
+  }, [closePlayer]);
+
+  // The hardware back button minimizes it, as it does the mini app.
+  useEffect(() => {
+    if (!open) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      closePlayer();
+      return true;
+    });
+    return () => sub.remove();
+  }, [open, closePlayer]);
+
+  // Drag down on the header: the panel follows the finger on `progress` itself, so it comes down to the
+  // bar with the bar's copy fading in on it, and a let-go either lands it there or lifts it back.
+  // Grabbed early (a small dy) so the first downward flick reliably takes it.
   const sheetPan = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_, g) => g.dy > 4 && Math.abs(g.dy) > Math.abs(g.dx),
+      onPanResponderGrant: () => {
+        progress.stopAnimation();
+      },
       onPanResponderMove: (_, g) => {
-        if (closing.current) return;
-        if (g.dy > 0) dragY.setValue(g.dy);
+        progress.setValue(Math.max(0, Math.min(1, 1 - Math.max(0, g.dy) / barTopRef.current)));
       },
       onPanResponderRelease: (_, g) => {
-        if (closing.current) return;
-        if (g.dy > 80 || g.vy > 0.5) {
-          // Continue the swipe out using whatever momentum the user gave it.
-          closing.current = true;
-          Animated.timing(slide, { toValue: SCREEN_HEIGHT, duration: 220, useNativeDriver: true }).start(() => {
-            dragY.setValue(0);
-            closePlayer();
-          });
+        if (g.dy > 90 || g.vy > 0.5) {
+          closePlayer();
         } else {
-          Animated.spring(dragY, { toValue: 0, useNativeDriver: true, tension: 90, friction: 11 }).start();
+          Animated.timing(progress, { toValue: 1, duration: 260, easing: OPEN.easing, useNativeDriver: true }).start();
         }
       },
       onPanResponderTerminate: () => {
-        if (!closing.current) Animated.spring(dragY, { toValue: 0, useNativeDriver: true, tension: 90, friction: 11 }).start();
+        Animated.timing(progress, { toValue: 1, duration: 260, easing: OPEN.easing, useNativeDriver: true }).start();
       },
     }),
   ).current;
+  const barColors = useMinimizedBarColors();
 
   // ── Progress slider ────────────────────────────────────────────────────────
   // Render the slider thumb at a position derived from EITHER the live playback
@@ -191,18 +252,16 @@ function MusicFullPlayerContent() {
   for (const t of recent) { if (!seen.has(t.id)) { seen.add(t.id); merged.push(t); } }
   const queueAll: Track[] = merged;
   const sheetBg = theme.isDark ? theme.colors.background.elevated : '#FFFFFF';
-  const translateY = Animated.add(slide, dragY);
 
   return (
-    <Modal visible transparent animationType="none" statusBarTranslucent onRequestClose={animateClose}>
-      <ModalStatusBar />
-      <View style={StyleSheet.absoluteFill}>
-        {/* Backdrop — tap dismisses. */}
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.5)' }]}>
-          <Pressable style={{ flex: 1 }} onPress={animateClose} />
-        </View>
-
-        <Animated.View style={[styles.sheet, { backgroundColor: sheetBg, transform: [{ translateY }], paddingBottom: Math.max(insets.bottom, 16) }]}>
+    <>
+        {/* The panel: covers the screen like the mini app's, no Modal, so the clock and the battery stay.
+            Not faded or dimmed, and its stacking never changes (see MiniAppHost). */}
+        <Animated.View
+          pointerEvents={open ? 'auto' : 'none'}
+          onLayout={onPanelLayout}
+          style={[styles.panel, { backgroundColor: sheetBg, transform: [{ translateY: motion.panelY }], paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, 16) }]}
+        >
           {/* Drag area covers the whole header (handle + title row). Wider
               tap region = much more reliable swipe-down dismissal. */}
           <View {...sheetPan.panHandlers}>
@@ -329,26 +388,41 @@ function MusicFullPlayerContent() {
             ) : null}
           </ScrollView>
         </Animated.View>
-      </View>
-    </Modal>
+
+        {/* The bar on the panel's top edge (see MiniAppHost): laid out like the bar itself, from the bottom
+            of the same frame with the same rows, so on the bar it is the bar's pixels. No touches: on the
+            bar, the real one under it takes them. */}
+        <Animated.View
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={[styles.barCopy, { height: APP_CORNER + bandH, transform: [{ translateY: motion.copyY }] }]}
+        >
+          <Animated.View style={{ opacity: motion.cornersOpacity }}>
+            <AppCornerCutouts />
+          </Animated.View>
+          <Animated.View renderToHardwareTextureAndroid style={[minimizedBarStyles.band, { height: bandH, opacity: motion.copyOpacity }]}>
+            <View style={[minimizedBarStyles.surface, { backgroundColor: barColors.surface }]}>
+              <View style={browserInBand ? undefined : styles.lastRow}>
+                <MusicBandRow ink={barColors.ink} surface={barColors.surface} fill={!browserInBand} />
+              </View>
+              {browserInBand ? (
+                <View style={styles.lastRow}>
+                  <MinimizedBarRow title={browserTitle} ink={barColors.ink} />
+                </View>
+              ) : null}
+            </View>
+          </Animated.View>
+        </Animated.View>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  sheet: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    top: PLAYER_TOP,
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -6 },
-    shadowOpacity: 0.18,
-    shadowRadius: 18,
-    elevation: 16,
-  },
+  // Covers the screen like the mini app's panel (zIndex 9999, stable for the whole session); the bar's
+  // copy is above it, at 10000.
+  panel: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 9999 },
+  barCopy: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 10000 },
+  lastRow: { flex: 1 },
   skipBtn: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
 });
