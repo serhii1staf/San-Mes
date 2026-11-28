@@ -85,10 +85,11 @@ function clearOf(color: string): string {
  * opens on those (cheap to lay out while the menu opens) and is completed once the open has settled,
  * and the window scrolls. A tap on it closes the menu (`onTap`); a drag scrolls it.
  */
-function LongMessageCopy({
+export function LongMessageCopy({
   message, maxHeight, color, textColor, radius, fontSize, imageProxyWidth, onTap,
 }: {
-  message: ChatMessage;
+  /** Only the text and the photos are read, so the San AI and music chats can pass their own entries. */
+  message: Pick<ChatMessage, 'text' | 'imageUrls'>;
   maxHeight: number;
   color: string;
   textColor: string;

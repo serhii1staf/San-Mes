@@ -29,6 +29,7 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { makeMutable, runOnJS } from 'react-native-reanimated';
 import { triggerHaptic } from '../../utils/haptics';
 import { ActionMenu, type ActionMenuAnchor, type ActionMenuHandle, type ActionMenuItem, type ActionMenuZone } from '../ui/ActionMenu';
+import { LongMessageCopy } from '../ui/MessageContextMenu';
 import { useT } from '../../i18n/store';
 
 export type LocalHoldAction = 'copy' | 'delete' | 'share';
@@ -41,7 +42,18 @@ export interface LocalHoldTarget {
   anchor: ActionMenuAnchor;
   /** Native tag of the held view, for the snapshot. */
   node: number | null;
+  /** The bubble's look, for the copy of a text too tall to be shown whole (as the user chat's). */
+  look?: HoldLook;
 }
+
+export interface HoldLook {
+  color: string;
+  textColor: string;
+  radius: number;
+}
+
+/** `topInset`: points at the top of `view` that are not part of the item (a child's margin). */
+export type HoldHandler = (id: string, text: string, view: View | null, look?: HoldLook, topInset?: number) => void;
 
 // Same numbers as useMessageGestures (see "LETTING GO WITHOUT MOVING CHOOSES NOTHING" there).
 const DRAG_ARM_DISTANCE = 12;
@@ -68,12 +80,12 @@ export function useLocalHold() {
   const [target, setTarget] = useState<LocalHoldTarget | null>(null);
   // The id of the entry whose snapshot is up: the live one is hidden under it.
   const [hiddenId, setHiddenId] = useState('');
-  const open = useCallback((id: string, text: string, view: View | null) => {
+  const open = useCallback<HoldHandler>((id, text, view, look, topInset = 0) => {
     if (!view) return;
     // `measure`'s page position, not `measureInWindow`: on Android the latter is minus the status
     // bar, and the finger's coordinates are the root view's, as `measure`'s are.
     view.measure((_x, _y, width, height, x, y) => {
-      setTarget({ id, text, anchor: { x, y, width, height }, node: findNodeHandle(view) });
+      setTarget({ id, text, anchor: { x, y: y + topInset, width, height: Math.max(1, height - topInset) }, node: findNodeHandle(view), look });
     });
   }, []);
   const close = useCallback(() => {
@@ -87,22 +99,32 @@ export function useLocalHold() {
 }
 
 /** A whole entry that can be held: opens the menu, and the same finger can slide onto an action. */
-export function HeldView({ id, text, onHold, hidden, style, children }: {
+export function HeldView({ id, text, onHold, hidden, anchorRef, anchorTopInset, look, style, children }: {
   id: string;
   text: string;
-  onHold: (id: string, text: string, view: View | null) => void;
+  onHold: HoldHandler;
+  /** Hides this whole view while its snapshot is up; with `anchorRef`, the caller hides the anchor. */
   hidden?: boolean;
+  /**
+   * The part that is lit, lifted and snapshotted, when it is not the whole entry. The hold works
+   * anywhere on the entry, but asked: holding a reply with a theme lit «San AI», «Готово», the
+   * preview and the icon carousel, and only the preview should be. See ai.tsx `MessageBubble`.
+   */
+  anchorRef?: React.RefObject<View | null>;
+  /** See `HoldHandler`. */
+  anchorTopInset?: number;
+  look?: HoldLook;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }) {
   const ref = useRef<View>(null);
   // The latest props for the JS callback, so the gesture itself can stay the same object.
-  const latest = useRef({ id, text, onHold });
-  latest.current = { id, text, onHold };
+  const latest = useRef({ id, text, onHold, anchorRef, anchorTopInset, look });
+  latest.current = { id, text, onHold, anchorRef, anchorTopInset, look };
   const start = useCallback(() => {
-    const { id: i, text: s, onHold: h } = latest.current;
+    const { id: i, text: s, onHold: h, anchorRef: a, anchorTopInset: inset, look: l } = latest.current;
     triggerHaptic('medium');
-    h(i, s, ref.current);
+    h(i, s, a?.current ?? ref.current, l, a?.current ? inset : 0);
   }, []);
   const gesture = React.useMemo(
     () =>
@@ -175,7 +197,7 @@ export function HeldView({ id, text, onHold, hidden, style, children }: {
   );
   return (
     <GestureDetector gesture={gesture}>
-      <View ref={ref} collapsable={false} style={[style, hidden ? styles.hidden : null]}>
+      <View ref={ref} collapsable={false} style={[style, hidden && !anchorRef ? styles.hidden : null]}>
         {children}
       </View>
     </GestureDetector>
@@ -242,6 +264,19 @@ export function LocalHoldMenu({ target, onClose, onAction, onPreview, topInset, 
         spotlightBounds={{ top: topInset, bottom: H - bottomInset }}
         spotlightLift={1.04}
         captureHeld={() => target.node}
+        // A text too tall to be shown whole opens as the user chat's scrolled copy above the card,
+        // not as a snapshot of the whole bubble (that is what made a long reply slow to open).
+        longPreview={target.look ? (maxHeight, closeCopy) => (
+          <LongMessageCopy
+            message={{ text: target.text, imageUrls: [] }}
+            maxHeight={maxHeight}
+            color={target.look!.color}
+            textColor={target.look!.textColor}
+            radius={target.look!.radius}
+            fontSize={14}
+            onTap={closeCopy}
+          />
+        ) : undefined}
         onHeldPreview={(state) => onPreview(state, target.id)}
         blurBackdrop
         align="end"
