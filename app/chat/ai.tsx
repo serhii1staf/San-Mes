@@ -25,7 +25,7 @@ import { AiActionChip, ThemePreviewCard } from '../../src/components/chat/AiActi
 import { AiCommandsMenu, MiniAppManageCard } from '../../src/components/chat/AiMiniAppMenus';
 import { SpecialChatHeader, SpecialChatEmpty, useSpecialChatHeaderHeight, type SpecialChatSuggestion } from '../../src/components/chat/SpecialChatChrome';
 import * as Clipboard from 'expo-clipboard';
-import { HeldView, LocalHoldMenu, useLocalHold, type LocalHoldAction, type LocalHoldTarget } from '../../src/components/chat/LocalHoldMenu';
+import { HeldView, LocalHoldMenu, useLocalHold, type HoldHandler, type LocalHoldAction, type LocalHoldTarget } from '../../src/components/chat/LocalHoldMenu';
 import { useDeferredPersist } from '../../src/hooks/useDeferredPersist';
 import { triggerHaptic } from '../../src/utils/haptics';
 import { useT } from '../../src/i18n/store';
@@ -92,7 +92,7 @@ function ActionBubble({ action }: { action: ParsedAction }) {
 
 interface MessageBubbleProps {
   message: AIMessage;
-  onHold: (id: string, text: string, view: View | null) => void;
+  onHold: HoldHandler;
   hidden?: boolean;
   onActionUpdate: (
     messageId: string,
@@ -129,9 +129,21 @@ function MessageBubble({ message, onActionUpdate, onHold, hidden }: MessageBubbl
     const all = [...ACCENT_COLORS, ...useThemeStore.getState().aiThemes];
     return all.find(x => x.key === themeAction.value)?.color ?? null;
   }, [themeAction]);
+  // What a hold lights: the preview (theme card, chips) when the reply has one, the text bubble
+  // otherwise. Asked: not «San AI», not «Готово» above a preview, not the icon carousel under it.
+  // The hold itself works anywhere on the entry, and Delete removes all of it.
+  const hasPreview = !!uniqueActions && uniqueActions.length > 0;
+  const bubbleRef = useRef<View>(null);
+  const previewRef = useRef<View>(null);
+  const bubbleColor = isUser ? theme.colors.accent.primary : (theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)');
+  // The long-text copy is drawn over the dim, so an opaque colour, as the user chat's peer bubble.
+  const look = hasPreview ? undefined : {
+    color: isUser ? theme.colors.accent.primary : theme.colors.background.tertiary,
+    textColor: isUser ? '#FFFFFF' : theme.colors.text.primary,
+    radius: 20,
+  };
   return (
-    // The whole entry is held (bubble, theme card, icon carousel), so any of it can be removed.
-    <HeldView id={message.id} text={message.content} onHold={onHold} hidden={hidden} style={{ alignSelf: isUser ? 'flex-end' : 'flex-start', maxWidth: '82%', marginBottom: 12 }}>
+    <HeldView id={message.id} text={message.content} onHold={onHold} anchorRef={hasPreview ? previewRef : bubbleRef} anchorTopInset={hasPreview ? (themeAction ? 8 : 6) : 0} look={look} style={{ alignSelf: isUser ? 'flex-end' : 'flex-start', maxWidth: '82%', marginBottom: 12 }}>
       {!isUser && (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 }}>
           <RNText style={{ fontSize: 14 }} allowFontScaling={false}>🤖</RNText>
@@ -139,10 +151,14 @@ function MessageBubble({ message, onActionUpdate, onHold, hidden }: MessageBubbl
           <VerifiedBadge size={10} />
         </View>
       )}
-      <View style={{ backgroundColor: isUser ? theme.colors.accent.primary : (theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)'), borderRadius: 20, borderBottomRightRadius: isUser ? 6 : 20, borderBottomLeftRadius: isUser ? 20 : 6, paddingHorizontal: 14, paddingVertical: 10 }}>
+      <View ref={bubbleRef} collapsable={false} style={{ backgroundColor: bubbleColor, borderRadius: 20, borderBottomRightRadius: isUser ? 6 : 20, borderBottomLeftRadius: isUser ? 20 : 6, paddingHorizontal: 14, paddingVertical: 10, opacity: hidden && !hasPreview ? 0 : 1 }}>
         <FormattedText color={isUser ? '#FFFFFF' : theme.colors.text.primary} linkColor={isUser ? '#FFFFFF' : theme.colors.accent.primary} style={{ fontSize: 14, lineHeight: 20 }}>{message.content}</FormattedText>
       </View>
-      {uniqueActions?.map((action, i) => <ActionBubble key={i} action={action} />)}
+      {hasPreview ? (
+        <View ref={previewRef} collapsable={false} style={{ opacity: hidden ? 0 : 1 }}>
+          {uniqueActions!.map((action, i) => <ActionBubble key={i} action={action} />)}
+        </View>
+      ) : null}
       {themeAction && themeHex ? (
         <ThemeIconCarousel
           hex={themeHex}
