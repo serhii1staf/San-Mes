@@ -12,7 +12,7 @@
  * interactive, so the strip under the status bar no longer swallows taps on the transcript.
  */
 import React, { memo, useCallback, useState } from 'react';
-import { Pressable, StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { Image, Pressable, StyleSheet, View, type ImageSourcePropType, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
@@ -37,11 +37,14 @@ export const SpecialChatHeader = memo(function SpecialChatHeader({
   title,
   subtitle,
   icon,
+  iconImage,
   verified = true,
 }: {
   title: string;
   subtitle?: string;
   icon: IconName;
+  /** The app's own picture in the circle on the right instead of the glyph (San AI shows the app icon). */
+  iconImage?: ImageSourcePropType;
   verified?: boolean;
 }) {
   const theme = useTheme();
@@ -114,7 +117,11 @@ export const SpecialChatHeader = memo(function SpecialChatHeader({
 
         <View style={[styles.side, { width: Math.max(36, pillWidth) }]} pointerEvents="none">
           <View style={[styles.avatar, { backgroundColor: theme.colors.accent.primary + '24', borderColor: theme.colors.accent.primary + '40' }]}>
-            <MaterialIcons name={icon} size={19} color={theme.colors.accent.primary} />
+            {iconImage ? (
+              <Image source={iconImage} style={styles.avatarImage} resizeMode="cover" />
+            ) : (
+              <MaterialIcons name={icon} size={19} color={theme.colors.accent.primary} />
+            )}
           </View>
         </View>
       </View>
@@ -203,7 +210,8 @@ const styles = StyleSheet.create({
   title: { flexShrink: 1 },
   subtitle: { fontSize: 11, marginTop: 1 },
   side: { flexShrink: 0, alignItems: 'flex-end', justifyContent: 'center' },
-  avatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
+  avatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  avatarImage: { width: 36, height: 36 },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, paddingVertical: 40 },
   emptyTile: { width: 76, height: 76, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
   emptyHint: { marginTop: 8, lineHeight: 19, fontSize: 13.5, maxWidth: 300 },

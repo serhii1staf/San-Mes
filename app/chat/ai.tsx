@@ -24,6 +24,8 @@ import { aiThemeKey, legacyAiThemeKey, preferredModeFor, splitThemeValue } from 
 import { AiActionChip, ThemePreviewCard } from '../../src/components/chat/AiActionPreview';
 import { AiCommandsMenu, MiniAppManageCard } from '../../src/components/chat/AiMiniAppMenus';
 import { SpecialChatHeader, SpecialChatEmpty, useSpecialChatHeaderHeight, type SpecialChatSuggestion } from '../../src/components/chat/SpecialChatChrome';
+import * as Clipboard from 'expo-clipboard';
+import { HeldView, LocalHoldMenu, useLocalHold, type LocalHoldAction, type LocalHoldTarget } from '../../src/components/chat/LocalHoldMenu';
 import { useDeferredPersist } from '../../src/hooks/useDeferredPersist';
 import { triggerHaptic } from '../../src/utils/haptics';
 import { useT } from '../../src/i18n/store';
@@ -32,6 +34,9 @@ import { ThemeIconCarousel } from '../../src/components/pixel-icons/ThemeIconCar
 import { buildMiniAppShareUrl } from '../../src/utils/miniAppShare';
 import { useChatKeyboardMode } from '../../src/hooks/useChatKeyboardMode';
 import { useScreenMountMark } from '../../src/hooks/useScreenMountMark';
+
+// The app's own icon, in the circle at the right of the header (San AI is the app's own assistant).
+const APP_ICON = require('../../assets/icon.png');
 
 // Enable LayoutAnimation on Android (no-op on iOS).
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -87,6 +92,7 @@ function ActionBubble({ action }: { action: ParsedAction }) {
 
 interface MessageBubbleProps {
   message: AIMessage;
+  onHold: (id: string, text: string, view: View | null) => void;
   onActionUpdate: (
     messageId: string,
     type: ParsedAction['type'],
@@ -94,7 +100,8 @@ interface MessageBubbleProps {
   ) => void;
 }
 
-function MessageBubble({ message, onActionUpdate }: MessageBubbleProps) {
+function MessageBubble({ message, onActionUpdate, onHold }: MessageBubbleProps) {
+  const bubbleRef = useRef<View>(null);
   const theme = useTheme();
   const isUser = message.role === 'user';
   // Deduplicate actions of same type (show only last). `theme` and
@@ -131,9 +138,14 @@ function MessageBubble({ message, onActionUpdate }: MessageBubbleProps) {
           <VerifiedBadge size={10} />
         </View>
       )}
-      <View style={{ backgroundColor: isUser ? theme.colors.accent.primary : (theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)'), borderRadius: 20, borderBottomRightRadius: isUser ? 6 : 20, borderBottomLeftRadius: isUser ? 20 : 6, paddingHorizontal: 14, paddingVertical: 10 }}>
+      <Pressable
+        ref={bubbleRef}
+        delayLongPress={300}
+        onLongPress={() => onHold(message.id, message.content, bubbleRef.current)}
+        style={{ backgroundColor: isUser ? theme.colors.accent.primary : (theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)'), borderRadius: 20, borderBottomRightRadius: isUser ? 6 : 20, borderBottomLeftRadius: isUser ? 20 : 6, paddingHorizontal: 14, paddingVertical: 10 }}
+      >
         <FormattedText color={isUser ? '#FFFFFF' : theme.colors.text.primary} linkColor={isUser ? '#FFFFFF' : theme.colors.accent.primary} style={{ fontSize: 14, lineHeight: 20 }}>{message.content}</FormattedText>
-      </View>
+      </Pressable>
       {uniqueActions?.map((action, i) => <ActionBubble key={i} action={action} />)}
       {themeAction && themeHex ? (
         <ThemeIconCarousel
@@ -158,7 +170,8 @@ const MemoMessageBubble = React.memo(
     prev.message.id === next.message.id &&
     prev.message.content === next.message.content &&
     prev.message.actions === next.message.actions &&
-    prev.onActionUpdate === next.onActionUpdate,
+    prev.onActionUpdate === next.onActionUpdate &&
+    prev.onHold === next.onHold,
 );
 
 // ─── Mini-app commands flow types ────────────────────────────────────────────
@@ -785,6 +798,15 @@ export default function AIChatScreen() {
   // partial patch into the matching action object and re-saves the full
   // chat history exactly once per user interaction. Stable identity via
   // useCallback + functional setter so MessageBubble's memo doesn't break.
+  // Hold menu: Copy, and Delete from this device's history only.
+  const { target: holdTarget, open: openHold, close: closeHold } = useLocalHold();
+  const handleHoldAction = useCallback((action: LocalHoldAction, target: LocalHoldTarget) => {
+    if (action === 'copy') {
+      Clipboard.setStringAsync(target.text).then(() => showToast(t('toast.copied'), 'check')).catch(() => {});
+    } else {
+      setMessages(prev => prev.filter(m => m.id !== target.id));
+    }
+  }, [t]);
   const handleActionUpdate = useCallback(
     (
       messageId: string,
@@ -836,16 +858,16 @@ export default function AIChatScreen() {
               <Text variant="caption" weight="semibold" style={{ fontSize: 11 }}>San AI</Text>
               <VerifiedBadge size={10} />
             </View>
-            <View style={{ backgroundColor: theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)', borderRadius: 20, borderBottomLeftRadius: 6, paddingHorizontal: 14, paddingVertical: 10 }}>
+            <HeldView id={item.id} text={item.content} onHold={openHold} style={{ backgroundColor: theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)', borderRadius: 20, borderBottomLeftRadius: 6, paddingHorizontal: 14, paddingVertical: 10 }}>
               <Text style={{ fontSize: 14, color: theme.colors.text.primary, lineHeight: 20 }}>{item.content}</Text>
-            </View>
+            </HeldView>
             <ManageListBubble ownerId={user?.id} onEdit={startEditFlow} onDelete={handleDeleteApp} onShare={handleShareApp} />
           </View>
         );
       }
-      return <MemoMessageBubble message={item} onActionUpdate={handleActionUpdate} />;
+      return <MemoMessageBubble message={item} onActionUpdate={handleActionUpdate} onHold={openHold} />;
     },
-    [handleActionUpdate, theme.isDark, theme.colors.text.primary, user?.id, startEditFlow, handleDeleteApp, handleShareApp],
+    [handleActionUpdate, openHold, theme.isDark, theme.colors.text.primary, user?.id, startEditFlow, handleDeleteApp, handleShareApp],
   );
 
   // Memoize the list's header / footer / empty elements so a screen re-render
@@ -904,6 +926,7 @@ export default function AIChatScreen() {
         title={t('ai_chat.title')}
         subtitle={t('ai_chat.remaining', undefined, { n: remaining, limit: AI_DAILY_LIMIT })}
         icon="memory"
+        iconImage={APP_ICON}
       />
 
       {/* Inverted FlatList — newest at bottom. The whole list rides up with the
@@ -1128,6 +1151,7 @@ export default function AIChatScreen() {
         onAccept={handleConsentAccept}
         onDecline={handleConsentDecline}
       />
+      <LocalHoldMenu target={holdTarget} onClose={closeHold} onAction={handleHoldAction} />
     </View>
   );
 }
