@@ -6,30 +6,31 @@
  * ── EVERY LINE IS A COMMIT (Nov 2026) ────────────────────────────────────────────────────────────
  *
  * Reported: some of the first version's text "не соответствует тому, что есть в оригинале", made
- * up. It was: the dates were guessed inside each month, and the bodies were prose written around
- * the features. Now each post is a day (or a few days) of `git log`, dated by its commits, and each
- * item is one `feat` commit of that span, said in plain words and nothing added. A feature that was
- * later removed is still listed on the day it came, and the day it went says so.
+ * up. Each post is now a day (or a few days) of `git log`: `date` and `time` are those of the last
+ * `feat` commit it covers, and each item is one `feat` commit of that span, said in plain words with
+ * nothing added. A feature that was later removed or switched off is still listed on the day it
+ * came, marked so, and the day it went says so.
  *
  * The services the app runs on (hosting, database, storage, realtime, monitoring, the AI and speech
  * providers) are written as «###» on purpose. The privacy policy (docs/privacy.html) is where data
  * flows are disclosed, not here.
  *
- * A new post goes at the END, with a new unique `id`, the date of its commits and both languages.
+ * A new post goes at the END, with a new unique `id`, the date and time of its commits and both
+ * languages.
  */
 export interface ChannelPost {
   id: string;
-  /** Local date of the commits, YYYY-MM-DD (the last day when the post covers several). */
+  /** Local date of the last commit the post covers, YYYY-MM-DD. */
   date: string;
-  /** Shown on the post's tile. */
-  emoji: string;
+  /** Its local time, HH:MM. */
+  time: string;
   ru: { title: string; items: string[] };
   en: { title: string; items: string[] };
 }
 
 export const CHANNEL_POSTS: ChannelPost[] = [
   {
-    id: 'p01', date: '2026-05-26', emoji: '🚀',
+    id: 'p01', date: '2026-05-26', time: '23:28',
     ru: { title: 'Первый запуск', items: [
       'Дизайн-система, навигация и все основные экраны',
       'Плавающая панель вкладок, тёмная тема и логотип',
@@ -44,7 +45,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p02', date: '2026-05-27', emoji: '🧭',
+    id: 'p02', date: '2026-05-27', time: '01:16',
     ru: { title: 'Браузер и профиль', items: [
       'Встроенный браузер и иконки соцсетей',
       'Баннер профиля, комментарии, подписки',
@@ -57,7 +58,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p03', date: '2026-05-28', emoji: '📸',
+    id: 'p03', date: '2026-05-28', time: '22:32',
     ru: { title: 'Фото и работа без сети', items: [
       'Индикатор обновления по воздуху с прогрессом',
       'Свой экран загрузки',
@@ -76,7 +77,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p04', date: '2026-05-29', emoji: '🎨',
+    id: 'p04', date: '2026-05-29', time: '23:50',
     ru: { title: 'Темы, шрифты, аккаунты', items: [
       'Браузер сворачивается в мини-полосу',
       'Значки верификации на всех экранах',
@@ -99,7 +100,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p05', date: '2026-05-30', emoji: '🧩',
+    id: 'p05', date: '2026-05-30', time: '23:39',
     ru: { title: 'Мини-приложения', items: [
       'Создавать, искать и открывать мини-приложения',
       'Полноэкранный режим с кнопками «свернуть» и «закрыть»',
@@ -112,7 +113,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p06', date: '2026-05-31', emoji: '🤖',
+    id: 'p06', date: '2026-05-31', time: '02:48',
     ru: { title: 'San AI', items: [
       'Чат с ИИ, который меняет тему и профиль (модель ###)',
       '50 запросов в день, смена режима и шрифта',
@@ -125,7 +126,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p07', date: '2026-06-05', emoji: '💬',
+    id: 'p07', date: '2026-06-05', time: '23:34',
     ru: { title: 'Чаты', items: [
       'Меню сообщения: ответить, копировать, изменить, удалить',
       'Категории чатов и архив',
@@ -140,11 +141,11 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p08', date: '2026-06-06', emoji: '🖼️',
+    id: 'p08', date: '2026-06-06', time: '23:14',
     ru: { title: 'Фото в чатах и превью ссылок', items: [
       'Фото и GIF в чате',
       'Поиск по переписке',
-      'Виджет на экране «Домой» (позже убран)',
+      'Виджет на экране «Домой»',
       'Выбор иконки приложения',
       'Новый экран приветствия и шаг с эмодзи',
       'Правила и политика на legal.san-m-app.com',
@@ -154,7 +155,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     en: { title: 'Photos in chats and link previews', items: [
       'Photos and GIFs in chats',
       'Search in a conversation',
-      'A home-screen widget (removed later)',
+      'A home-screen widget',
       'A choice of app icons',
       'A new welcome screen and an emoji step',
       'Terms and privacy on legal.san-m-app.com',
@@ -163,18 +164,18 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p09', date: '2026-06-07', emoji: '🎵',
+    id: 'p09', date: '2026-06-07', time: '18:46',
     ru: { title: 'Музыка и GIF', items: [
-      'Поиск GIF прямо в поле ввода',
+      'Кнопка GIF в поле ввода чата и комментариев',
       'Чат с музыкой: поиск песен и 30-секундные превью',
     ] },
     en: { title: 'Music and GIFs', items: [
-      'GIF search right in the composer',
+      'A GIF button in the chat and comment composers',
       'A music chat: song search and 30-second previews',
     ] },
   },
   {
-    id: 'p10', date: '2026-06-12', emoji: '🌍',
+    id: 'p10', date: '2026-06-12', time: '22:07',
     ru: { title: 'Два языка', items: [
       'Интерфейс на русском и английском',
       'Плавающая панель вкладок из стекла',
@@ -189,7 +190,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p11', date: '2026-06-13', emoji: '✨',
+    id: 'p11', date: '2026-06-13', time: '15:43',
     ru: { title: 'Пиксельные иконки', items: [
       '70 пиксельных персонажей',
       'Карусель иконок к темам San AI',
@@ -206,7 +207,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p12', date: '2026-06-15', emoji: '⚡',
+    id: 'p12', date: '2026-06-15', time: '13:12',
     ru: { title: 'Живые чаты и свой сервер', items: [
       'Сообщения, правки и удаления приходят сразу (###)',
       'Мини-приложения создаются из San AI',
@@ -225,7 +226,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p13', date: '2026-06-21', emoji: '🫧',
+    id: 'p13', date: '2026-06-21', time: '12:57',
     ru: { title: 'Жидкое стекло и уведомления', items: [
       'В меню сообщения можно провести пальцем к действию',
       'Жидкое стекло на панели вкладок, в профиле и чатах',
@@ -244,28 +245,28 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p14', date: '2026-06-27', emoji: '🏔️',
+    id: 'p14', date: '2026-06-27', time: '00:28',
     ru: { title: 'Темы профиля', items: [
-      'Темы профиля с 16 пейзажами',
+      'Темы профиля с 16 пейзажами (через день отключены)',
       'Украшения шапки профиля',
       'Блоки кода в сообщениях',
       'Плавная загрузка картинок',
     ] },
     en: { title: 'Profile themes', items: [
-      'Profile themes with 16 landscapes',
+      'Profile themes with 16 landscapes (switched off a day later)',
       'Profile header decorations',
       'Code blocks in messages',
       'Smooth image loading',
     ] },
   },
   {
-    id: 'p15', date: '2026-08-24', emoji: '📌',
+    id: 'p15', date: '2026-08-24', time: '22:08',
     ru: { title: 'Закрепы и ответы', items: [
       'Новый заголовок и режим выбора чатов',
       'Разделители по дням и закреплённые сообщения',
       'Закрепление и перетаскивание чатов',
       'Индикатор «печатает…»',
-      'Ответ свайпом влево',
+      'Ответ свайпом влево в комментариях',
       'Счётчики непрочитанных',
       'Пересылка поста в чат',
     ] },
@@ -274,13 +275,13 @@ export const CHANNEL_POSTS: ChannelPost[] = [
       'Day separators and pinned messages',
       'Pinning and reordering chats',
       'A "typing…" indicator',
-      'Swipe left to reply',
+      'Swipe left to reply in comments',
       'Unread counters',
       'Forwarding a post to a chat',
     ] },
   },
   {
-    id: 'p16', date: '2026-08-30', emoji: '🎞️',
+    id: 'p16', date: '2026-08-30', time: '00:21',
     ru: { title: 'Стикеры и медиа', items: [
       'Наборы стикеров, в том числе анимированные',
       'Просмотр медиа: карточка и полный экран',
@@ -299,22 +300,24 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p17', date: '2026-11-17', emoji: '📨',
+    id: 'p17', date: '2026-11-17', time: '23:48',
     ru: { title: 'San стал мессенджером', items: [
       'Ленту убрали, приложение открывается на сообщениях',
+      'Подписки и подписчиков убрали',
       'Посты и комментарии живут в профилях',
       'Меню удержания чата и отключение уведомлений',
       'Новые «Оформление» и настройки чата с живым превью',
     ] },
     en: { title: 'San is a messenger now', items: [
       'The feed is gone, the app opens on messages',
+      'Following and followers are gone',
       'Posts and comments live on profiles',
       'A chat hold menu and per-chat mute',
       'New Appearance and chat settings with a live preview',
     ] },
   },
   {
-    id: 'p18', date: '2026-11-22', emoji: '💎',
+    id: 'p18', date: '2026-11-22', time: '23:35',
     ru: { title: 'Своё стекло', items: [
       'Наше собственное жидкое стекло на всех стеклянных поверхностях',
       'Новое поле ввода: отправка внутри поля',
@@ -331,7 +334,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p19', date: '2026-11-26', emoji: '🎙️',
+    id: 'p19', date: '2026-11-26', time: '22:57',
     ru: { title: 'Голосовой ввод', items: [
       'Удержанное сообщение всегда видно целиком',
       'QR-код профиля со сканером',
@@ -354,7 +357,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p20', date: '2026-11-28', emoji: '🖐️',
+    id: 'p20', date: '2026-11-28', time: '20:45',
     ru: { title: 'Жесты и рука', items: [
       'Чат и профиль смахиваются за край',
       'В профиле при прокрутке появляется «рука»',
@@ -371,7 +374,7 @@ export const CHANNEL_POSTS: ChannelPost[] = [
     ] },
   },
   {
-    id: 'p21', date: '2026-11-29', emoji: '📣',
+    id: 'p21', date: '2026-11-29', time: '00:57',
     ru: { title: 'Официальный канал', items: [
       'Все новости San в одном канале',
       'Канал можно добавить в список чатов',
@@ -385,3 +388,17 @@ export const CHANNEL_POSTS: ChannelPost[] = [
 
 /** The newest post, for the chat-list row's preview line. */
 export const LATEST_CHANNEL_POST = CHANNEL_POSTS[CHANNEL_POSTS.length - 1];
+
+/** A post as one message: the title in bold, then its items, one per line. */
+export function channelPostText(post: ChannelPost, locale: string, markup = true): string {
+  const copy = locale === 'ru' ? post.ru : post.en;
+  const title = markup ? `**${copy.title}**` : copy.title;
+  return `${title}\n${copy.items.map((s) => `• ${s}`).join('\n')}`;
+}
+
+/** The post's moment as an ISO string, for the chat's day-separator labels. */
+export function channelPostIso(post: ChannelPost): string {
+  const [y, m, d] = post.date.split('-').map(Number);
+  const [hh, mm] = post.time.split(':').map(Number);
+  return new Date(y, m - 1, d, hh, mm).toISOString();
+}
