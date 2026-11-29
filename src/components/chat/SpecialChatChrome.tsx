@@ -39,7 +39,6 @@ export const SpecialChatHeader = memo(function SpecialChatHeader({
   icon,
   iconImage,
   verified = true,
-  pageColor,
 }: {
   title: string;
   subtitle?: string;
@@ -47,8 +46,6 @@ export const SpecialChatHeader = memo(function SpecialChatHeader({
   /** The app's own picture in the circle on the right instead of the glyph (San AI shows the app icon). */
   iconImage?: ImageSourcePropType;
   verified?: boolean;
-  /** The page colour the header's fade runs into, when it is not the theme's (the channel's black). */
-  pageColor?: string;
 }) {
   const theme = useTheme();
   const t = useT();
@@ -77,7 +74,7 @@ export const SpecialChatHeader = memo(function SpecialChatHeader({
   return (
     <View style={[styles.wrapper, { height: gradient }]} pointerEvents="box-none">
       <LinearGradient
-        colors={pageColor ? topScrimColors(true, pageColor) : topScrimColors(theme.isDark, theme.colors.background.primary)}
+        colors={topScrimColors(theme.isDark, theme.colors.background.primary)}
         locations={SCRIM_LOCATIONS}
         style={StyleSheet.absoluteFill}
         pointerEvents="none"

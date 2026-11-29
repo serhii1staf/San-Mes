@@ -551,8 +551,6 @@ function ActionMenuInner<Id extends string>(
   const contentOut = useSharedValue(0);
   // A long item's copy: 0 at the item, 1 in place above the card (see `copyStyle`).
   const copyP = useSharedValue(0);
-  // The cut-out's plug, while a snapshot stands in for the item (see "THE CUT-OUT CLOSES ON A FADE").
-  const plugP = useSharedValue(0);
   const surfaceOut = useSharedValue(0);
   const closing = useRef(false);
   const after = useRef<(() => void) | null>(null);
@@ -881,13 +879,11 @@ function ActionMenuInner<Id extends string>(
       shift.value = withSpring(0, PREVIEW_SPRING);
       if (plan) windowH.value = withSpring(plan.height, PREVIEW_SPRING);
       if (lift !== 1) previewLift.value = withSpring(lift, LIFT_SPRING);
-      // The cut-out is plugged on the blur's own fade, so the two come in as one.
-      plugP.value = withTiming(1, FROST_IN);
       // The item is above the blur now (see "THE BACKDROP IS FROSTED ON IOS").
       if (frost) bp.value = withTiming(1, FROST_IN);
       startCard();
     });
-  }, [shift, windowH, previewLift, lift, plan, startCard, frost, bp, plugP]);
+  }, [shift, windowH, previewLift, lift, plan, startCard, frost, bp]);
   const onShotError = useCallback(() => {
     if (shotSettled.current) return;
     shotSettled.current = true;
@@ -924,8 +920,6 @@ function ActionMenuInner<Id extends string>(
           shift.value = withTiming(plan.startShift, PREVIEW_RETURN);
           windowH.value = withTiming(plan.startHeight, PREVIEW_RETURN);
           previewLift.value = withTiming(1, PREVIEW_RETURN);
-          // The item's place is lit again as the snapshot goes back onto it.
-          plugP.value = withTiming(0, PREVIEW_RETURN);
           if (plan.height < plan.fullHeight) previewScroll.current?.scrollTo({ y: plan.scroll, animated: true });
         } else if (shownRef.current) {
           fade.value = withTiming(0, PREVIEW_FADE);
@@ -939,7 +933,7 @@ function ActionMenuInner<Id extends string>(
         runOnJS(finish)();
       });
     },
-    [c, contentOut, surfaceOut, fade, finish, plan, shift, windowH, previewLift, longCopy, copyP, plugP],
+    [c, contentOut, surfaceOut, fade, finish, plan, shift, windowH, previewLift, longCopy, copyP],
   );
   useImperativeHandle(ref, () => ({ dismiss }), [dismiss]);
   // A tap on a long item's copy (see `longPreview`): the copy scrolls, so it takes touches itself.
@@ -1095,10 +1089,19 @@ function ActionMenuInner<Id extends string>(
   const boundsBottom = spotlightBounds?.bottom;
   const spotHole = useMemo((): SpotHole | 'all' | null => {
     if (!anchor || spotlightRadius === undefined) return null;
-    // A long item's copy is above the dim from the start: nothing of the list needs to show through.
-    // A snapshot is too, once shown, but the cut-out is not taken away then: it is plugged, on a fade
-    // (see "THE CUT-OUT CLOSES ON A FADE").
-    if (longCopy) return 'all';
+    // ── THE CUT-OUT STAYS AS IT OPENED (Nov 2026) ────────────────────────────────────────────────
+    //
+    // Reported twice. First the dim around a held message "вспышкой затягивает"; after a fade was
+    // added for it, the dim "движется к контейнеру сообщения". Both were the cut-out closing once
+    // the snapshot was shown: in one frame (`'all'`), then on a fade over the lit ring. Since the
+    // iPhone blur (8f20c9a) every hold on iPhone takes a snapshot, one taken only so the item can
+    // be drawn above the blur (`inPlace`), so every hold did it. Before that the dim came in once,
+    // with the ring around the message, and stayed: what was asked back.
+    //
+    // An `inPlace` snapshot lies exactly on the item, so the cut-out simply stays. Only a snapshot
+    // that moves to a new place (an item not seen whole, or with no room beside it) leaves the
+    // item's place, and a long item's copy is above the dim from the start: those dim it all.
+    if (longCopy || (shotShown && !!plan && !plan.inPlace)) return 'all';
     // The lifted item grows about its centre; the hole grows with it.
     const growX = (anchor.width * (lift - 1)) / 2;
     const growY = (anchor.height * (lift - 1)) / 2;
@@ -1118,20 +1121,7 @@ function ActionMenuInner<Id extends string>(
     const r = Math.max(0, Math.min(spotlightRadius + SPOT_PAD, w / 2, (y1 - y0) / 2));
     // A clipped edge is the header's or the composer's edge, not the item's: square it.
     return { x, w, y0, y1, rt: y0 > rawTop ? 0 : r, rb: y1 < rawBottom ? 0 : r };
-  }, [anchor, spotlightRadius, lift, longCopy, boundsTop, boundsBottom, plan, menuTop, menuH]);
-  // ── THE CUT-OUT CLOSES ON A FADE (Nov 2026) ────────────────────────────────────────────────────
-  //
-  // Reported: holding a message in a chat, the dim around it "вспышкой затягивает", it does not come
-  // in at once. When the snapshot was shown the cut-out was replaced by a full dim in one frame
-  // (`'all'`): the lit area around the item, and on iPhone the whole item's place under the blur that
-  // starts with it, went dark at once, a frame after the dim had come in with a hole. Every hold on
-  // iPhone takes a snapshot (for the blur), so every hold did it. Now the cut-out stays and a plug the
-  // shape of the hole, in the dim's colour, fades in over it with the snapshot (`plugP`), and back out
-  // as the close starts, so the place of the item is lit again when the snapshot lands back on it.
-  const plugStyle = useAnimatedStyle(() => {
-    if (UI_RUNTIME_MAPPERS && !globalThis._WORKLET) return { opacity: 0 };
-    return { opacity: Math.min(1, Math.max(0, plugP.value)) };
-  });
+  }, [anchor, spotlightRadius, lift, longCopy, shotShown, boundsTop, boundsBottom, plan, menuTop, menuH]);
 
   // ── A LONG ITEM'S COPY MOVES LIKE A SHORT ONE LIFTS (Nov 2026) ────────────────────────────────
   //
@@ -1200,29 +1190,7 @@ function ActionMenuInner<Id extends string>(
       ) : null}
       <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.dimClip, dimStyle]}>
         {spotHole && spotHole !== 'all' ? (
-          <>
-            <SpotlightDim hole={spotHole} color={dimColor} W={W} H={H} />
-            {plan ? (
-              // The plug (see "THE CUT-OUT CLOSES ON A FADE"): exactly the hole, its corners included.
-              <Reanimated.View
-                style={[
-                  styles.dimBand,
-                  plugStyle,
-                  {
-                    left: spotHole.x,
-                    top: spotHole.y0,
-                    width: spotHole.w,
-                    height: spotHole.y1 - spotHole.y0,
-                    backgroundColor: dimColor,
-                    borderTopLeftRadius: spotHole.rt,
-                    borderTopRightRadius: spotHole.rt,
-                    borderBottomLeftRadius: spotHole.rb,
-                    borderBottomRightRadius: spotHole.rb,
-                  },
-                ]}
-              />
-            ) : null}
-          </>
+          <SpotlightDim hole={spotHole} color={dimColor} W={W} H={H} />
         ) : (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: dimColor }]} />
         )}

@@ -26,6 +26,17 @@ export function setOfficialChannelInList(value: boolean): void {
   listeners.forEach((fn) => fn());
 }
 
+/**
+ * Re-read after the account namespace changes (`setCacheAccount`, at startup and on a switch).
+ *
+ * The namespace is set in an effect in app/_layout.tsx, after the first render, so the chat list's
+ * first read of this flag is under `anon` (false). The list's next render corrects it, which comes
+ * at once in practice; this makes it not depend on that. Same as `syncMiniAppsAccount`.
+ */
+export function syncOfficialChannelAccount(): void {
+  listeners.forEach((fn) => fn());
+}
+
 export function useOfficialChannelInList(): boolean {
   return useSyncExternalStore(subscribe, isOfficialChannelInList, isOfficialChannelInList);
 }
