@@ -774,6 +774,8 @@ function ActionMenuInner<Id extends string>(
   // ── The snapshot (see "THE WHOLE ITEM, ALWAYS") ─────────────────────────────
   const [shot, setShot] = useState<string | null>(null);
   const [shotShown, setShotShown] = useState(false);
+  // The snapshot was given up on: the live item lifts in its cut-out instead (see `spotHole`).
+  const [shotFailed, setShotFailed] = useState(false);
   const shotSettled = useRef(false);
   const onHeldPreviewRef = useRef(onHeldPreview);
   useEffect(() => {
@@ -818,6 +820,7 @@ function ActionMenuInner<Id extends string>(
     const fail = () => {
       if (cancelled || shotSettled.current) return;
       shotSettled.current = true;
+      setShotFailed(true);
       onHeldPreviewRef.current?.('failed');
       startCard();
     };
@@ -888,6 +891,7 @@ function ActionMenuInner<Id extends string>(
     if (shotSettled.current) return;
     shotSettled.current = true;
     if (shotTimer.current) clearTimeout(shotTimer.current);
+    setShotFailed(true);
     onHeldPreviewRef.current?.('failed');
     startCard();
   }, [startCard]);
@@ -1089,26 +1093,32 @@ function ActionMenuInner<Id extends string>(
   const boundsBottom = spotlightBounds?.bottom;
   const spotHole = useMemo((): SpotHole | 'all' | null => {
     if (!anchor || spotlightRadius === undefined) return null;
-    // ── THE CUT-OUT STAYS AS IT OPENED (Nov 2026) ────────────────────────────────────────────────
+    // ── NO RING AROUND THE HELD ITEM UNDER THE BLUR (Nov 2026) ───────────────────────────────────
     //
-    // Reported twice. First the dim around a held message "вспышкой затягивает"; after a fade was
-    // added for it, the dim "движется к контейнеру сообщения". Both were the cut-out closing once
-    // the snapshot was shown: in one frame (`'all'`), then on a fade over the lit ring. Since the
-    // iPhone blur (8f20c9a) every hold on iPhone takes a snapshot, one taken only so the item can
-    // be drawn above the blur (`inPlace`), so every hold did it. Before that the dim came in once,
-    // with the ring around the message, and stayed: what was asked back.
+    // Reported three times, the same thing seen three ways: the dim "вспышкой затягивает", then
+    // "движется к контейнеру", then "вокруг сообщения есть какая-то полоска… два затемнения". The
+    // cut-out is the item plus `SPOT_PAD` and the lift's growth on every side. Under the iPhone
+    // blur (8f20c9a) every hold takes a snapshot only so the item can be drawn above the blur
+    // (`inPlace`), and that snapshot covers the item and nothing more. So the ring between the
+    // item's edge and the cut-out's edge showed the chat behind, blurred and not dimmed: a band
+    // around the message. The ring was then taken away in one frame (the flash), on a fade (#361,
+    // "moving"), or kept (#362, the band).
     //
-    // An `inPlace` snapshot lies exactly on the item, so the cut-out simply stays. Only a snapshot
-    // that moves to a new place (an item not seen whole, or with no room beside it) leaves the
-    // item's place, and a long item's copy is above the dim from the start: those dim it all.
-    if (longCopy || (shotShown && !!plan && !plan.inPlace)) return 'all';
+    // With such a snapshot the cut-out is now the item itself: no pad, no growth (the live item
+    // does not lift, the snapshot lifts above the dim). Nothing of the chat shows around it, and
+    // once the snapshot covers it the cut-out closes with nothing visible changing. A snapshot that
+    // fails falls back to the lit ring around the live, lifted item (`shotFailed`), as on Android.
+    const tight = !!plan && plan.inPlace && !shotFailed;
+    // A long item's copy is above the dim from the start; a shown snapshot covers the item.
+    if (longCopy || (shotShown && !!plan && (!plan.inPlace || tight))) return 'all';
+    const pad = tight ? 0 : SPOT_PAD;
     // The lifted item grows about its centre; the hole grows with it.
-    const growX = (anchor.width * (lift - 1)) / 2;
-    const growY = (anchor.height * (lift - 1)) / 2;
-    const x = anchor.x - SPOT_PAD - growX;
-    const w = anchor.width + (SPOT_PAD + growX) * 2;
-    const rawTop = anchor.y - SPOT_PAD - growY;
-    const rawBottom = anchor.y + anchor.height + SPOT_PAD + growY;
+    const growX = tight ? 0 : (anchor.width * (lift - 1)) / 2;
+    const growY = tight ? 0 : (anchor.height * (lift - 1)) / 2;
+    const x = anchor.x - pad - growX;
+    const w = anchor.width + (pad + growX) * 2;
+    const rawTop = anchor.y - pad - growY;
+    const rawBottom = anchor.y + anchor.height + pad + growY;
     // Clip to the band the item is visible in; see `spotlightBounds`.
     const y0 = Math.max(rawTop, boundsTop ?? -Infinity);
     let y1 = Math.min(rawBottom, boundsBottom ?? Infinity);
@@ -1118,10 +1128,10 @@ function ActionMenuInner<Id extends string>(
     if (!plan && menuTop < y1 && menuTop + menuH > y0) y1 = Math.min(y1, menuTop - GAP + SPOT_PAD);
     // Next to nothing of it is on screen: dim everything rather than cut a sliver.
     if (y1 - y0 < 8) return 'all';
-    const r = Math.max(0, Math.min(spotlightRadius + SPOT_PAD, w / 2, (y1 - y0) / 2));
+    const r = Math.max(0, Math.min(spotlightRadius + pad, w / 2, (y1 - y0) / 2));
     // A clipped edge is the header's or the composer's edge, not the item's: square it.
     return { x, w, y0, y1, rt: y0 > rawTop ? 0 : r, rb: y1 < rawBottom ? 0 : r };
-  }, [anchor, spotlightRadius, lift, longCopy, shotShown, boundsTop, boundsBottom, plan, menuTop, menuH]);
+  }, [anchor, spotlightRadius, lift, longCopy, shotShown, shotFailed, boundsTop, boundsBottom, plan, menuTop, menuH]);
 
   // ── A LONG ITEM'S COPY MOVES LIKE A SHORT ONE LIFTS (Nov 2026) ────────────────────────────────
   //
