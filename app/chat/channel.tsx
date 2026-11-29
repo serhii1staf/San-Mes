@@ -33,10 +33,17 @@ import { useBrowserBandHeight } from '../../src/lib/browserWidget';
 const APP_ICON = require('../../assets/icon.png');
 // The page is black whatever the theme (asked), so the colours on it are fixed too.
 const PAGE = '#000000';
-const BUBBLE = '#1C1C1E';
+const CARD = '#121214';
 const INK = '#FFFFFF';
-const INK_SOFT = 'rgba(255,255,255,0.62)';
+const INK_SOFT = 'rgba(255,255,255,0.56)';
 const PILL_H = 48;
+// Each post gets one of these for its band, tile and dots, fixed by its id.
+const ACCENTS = ['#7C5CFF', '#FF5C8A', '#22C3A6', '#FFB020', '#3B9EFF', '#FF7A45'];
+function accentIndex(id: string): number {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return h % ACCENTS.length;
+}
 
 function formatDate(date: string, locale: string): string {
   const [y, m, d] = date.split('-').map(Number);
@@ -55,23 +62,48 @@ const PostBubble = React.memo(function PostBubble({ post, locale, onHold, hidden
 }) {
   const bubbleRef = React.useRef<View>(null);
   const copy = locale === 'ru' ? post.ru : post.en;
-  const text = `${copy.title}\n\n${copy.body}`;
+  const text = `${copy.title}\n\n${copy.items.map((s) => `• ${s}`).join('\n')}`;
+  const accent = ACCENTS[accentIndex(post.id)];
+  const date = formatDate(post.date, locale);
   return (
     <View style={styles.entry}>
-      <View style={styles.dateChip}>
-        <RNText style={styles.dateText}>{formatDate(post.date, locale)}</RNText>
-      </View>
       <HeldView
         id={post.id}
         text={text}
         onHold={onHold}
         anchorRef={bubbleRef}
-        look={{ color: BUBBLE, textColor: INK, radius: 18 }}
+        look={{ color: CARD, textColor: INK, radius: 22 }}
         style={styles.held}
       >
-        <LiftView ref={bubbleRef} id={post.id} style={[styles.bubble, hidden ? styles.hidden : null]}>
-          <RNText style={styles.title}>{copy.title}</RNText>
-          <RNText style={styles.body}>{copy.body}</RNText>
+        {/* A channel post as a card (asked: a more modern look): a band in the post's colour with
+            its emoji on a tile, the title and «San · date», then its items as a list. */}
+        <LiftView ref={bubbleRef} id={post.id} style={[styles.card, hidden ? styles.hidden : null]}>
+          <LinearGradient
+            colors={[accent + '55', accent + '14', 'rgba(0,0,0,0)']}
+            locations={[0, 0.6, 1]}
+            style={styles.cardGlow}
+            pointerEvents="none"
+          />
+          <View style={styles.cardHead}>
+            <View style={[styles.tile, { backgroundColor: accent + '33', borderColor: accent + '66' }]}>
+              <RNText style={styles.tileEmoji} allowFontScaling={false}>{post.emoji}</RNText>
+            </View>
+            <View style={styles.headText}>
+              <RNText style={styles.title} numberOfLines={2}>{copy.title}</RNText>
+              <View style={styles.metaRow}>
+                <Image source={APP_ICON} style={styles.metaIcon} />
+                <RNText style={styles.meta}>San · {date}</RNText>
+              </View>
+            </View>
+          </View>
+          <View style={styles.items}>
+            {copy.items.map((item, i) => (
+              <View key={i} style={styles.itemRow}>
+                <View style={[styles.dot, { backgroundColor: accent }]} />
+                <RNText style={styles.itemText}>{item}</RNText>
+              </View>
+            ))}
+          </View>
         </LiftView>
       </HeldView>
     </View>
@@ -175,13 +207,30 @@ const styles = StyleSheet.create({
   watermarkText: { marginTop: 16, color: INK, fontSize: 44, fontWeight: '900', letterSpacing: 6 },
   list: { paddingHorizontal: 16 },
   entry: { marginBottom: 14 },
-  dateChip: { alignSelf: 'center', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.10)', marginBottom: 8 },
-  dateText: { color: INK_SOFT, fontSize: 12, fontWeight: '600' },
-  held: { alignSelf: 'flex-start', maxWidth: '86%' },
-  bubble: { backgroundColor: BUBBLE, borderRadius: 18, borderBottomLeftRadius: 6, paddingHorizontal: 14, paddingVertical: 10 },
+  held: { alignSelf: 'stretch' },
+  card: {
+    backgroundColor: CARD,
+    borderRadius: 22,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.10)',
+    overflow: 'hidden',
+    paddingBottom: 14,
+  },
+  cardGlow: { position: 'absolute', left: 0, right: 0, top: 0, height: 120 },
+  cardHead: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingTop: 14, gap: 12 },
+  tile: { width: 48, height: 48, borderRadius: 16, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
+  tileEmoji: { fontSize: 26 },
+  headText: { flex: 1 },
+  title: { color: INK, fontSize: 17, fontWeight: '800', letterSpacing: 0.2 },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
+  metaIcon: { width: 16, height: 16, borderRadius: 8, backgroundColor: '#000' },
+  meta: { color: INK_SOFT, fontSize: 12, fontWeight: '600' },
+  items: { paddingHorizontal: 16, paddingTop: 12, gap: 8 },
+  itemRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  dot: { width: 6, height: 6, borderRadius: 3, marginTop: 7 },
+  itemText: { flex: 1, color: 'rgba(255,255,255,0.88)', fontSize: 14, lineHeight: 20 },
   hidden: { opacity: 0 },
-  title: { color: INK, fontSize: 15, fontWeight: '700', marginBottom: 4 },
-  body: { color: INK, fontSize: 14, lineHeight: 20 },
   bottom: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   bottomFade: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   topFade: { position: 'absolute', left: 0, right: 0, top: 0 },
