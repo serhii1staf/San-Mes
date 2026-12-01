@@ -603,7 +603,9 @@ function CustomSplash({ leaving = false, onGone }: { leaving?: boolean; onGone?:
     >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 32, maxWidth: '90%' }}>
         <Animated.View style={{ transform: [{ translateX: logoAnim }], opacity: brandOpacity }}>
-          <RNImage source={require('../assets/icon.png')} style={{ width: 44, height: 44, borderRadius: 12 }} />
+          {/* The small copy of the app icon (48/96/144 px): `icon.png` is 1024 px, a 4 MB bitmap
+              decoded during the cold start for a 44 pt square. */}
+          <RNImage source={require('../assets/app-icon-small.png')} style={{ width: 44, height: 44, borderRadius: 12 }} />
         </Animated.View>
         <Animated.View style={{ transform: [{ translateX: textAnim }], opacity: brandOpacity, flexShrink: 1 }}>
           <RNText style={{ fontSize: 28, fontWeight: '700', color: '#FFFFFF' }}>San</RNText>

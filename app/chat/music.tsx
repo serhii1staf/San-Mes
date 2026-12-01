@@ -1,5 +1,5 @@
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
-import { View, Pressable, TextInput, FlatList, ActivityIndicator, Platform, LayoutAnimation, UIManager, Alert, Animated, InteractionManager, StyleSheet, Share, ScrollView } from 'react-native';
+import { View, Pressable, TextInput, FlatList, ActivityIndicator, Alert, Animated, InteractionManager, StyleSheet, Share, ScrollView } from 'react-native';
 import Reanimated from 'react-native-reanimated';
 import { useKeyboardRiseStyle } from '../../src/hooks/useKeyboardFrames';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -34,10 +34,6 @@ const saveHistory = (messages: MusicMessage[]) => kvSetJSON(HISTORY_KEY, message
 
 type CommandId = 'last' | 'clear' | 'playlist';
 interface CommandDef { id: CommandId; icon: string; label: string; description: string }
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 
 // Truly-constant list content padding — hoisted to module scope so the
 // FlatList doesn't receive a fresh style object on every keystroke re-render.
@@ -467,8 +463,7 @@ export default function MusicChatScreen() {
           darkening so the input floats over content like the user chat. */}
       <Reanimated.View style={[{ position: 'absolute', left: 0, right: 0, bottom: 0 }, riseStyle]}>
         <View style={[{ paddingHorizontal: 16, paddingTop: 8 }, inputPadStyle]}>
-          {/* Commands drawer — anchored ABOVE the input row, slides in via
-              LayoutAnimation when toggled. */}
+          {/* Commands drawer — anchored ABOVE the input row, shown when toggled. */}
           {commandsOpen ? (
             <View style={{ marginBottom: 8, borderRadius: 18, overflow: 'hidden', ...(glassActive ? { borderWidth: 0 } : { backgroundColor: theme.colors.background.elevated, borderWidth: 1, borderColor: theme.colors.border.light }) }}>
               {glassActive ? <GlassBg borderRadius={18} colorScheme={theme.isDark ? 'dark' : 'light'} /> : null}
@@ -585,7 +580,9 @@ export default function MusicChatScreen() {
                   // `onSubmitEditing` never fired and the keyboard's «Поиск» key did nothing.
                   submitBehavior="submit"
                   returnKeyType="search"
-                  onContentSizeChange={() => { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); }}
+                  // No LayoutAnimation on content-size change: it is global, so it also animated whatever else
+                  // the next commit laid out (the transcript arriving on open), and Fabric snaps the field
+                  // anyway. The field sizes itself, as in ChatInputBar.
                 />
                 <Pressable onPress={handleSend} disabled={!input.trim() || isSearching} style={{ alignSelf: 'flex-end', width: 28, height: 28, borderRadius: 14, backgroundColor: input.trim() ? theme.colors.accent.primary : 'transparent', alignItems: 'center', justifyContent: 'center', marginLeft: 8, marginBottom: 1 }}>
                   <Feather name="search" size={13} color={input.trim() ? '#FFFFFF' : theme.colors.text.tertiary} />
@@ -606,7 +603,6 @@ export default function MusicChatScreen() {
                   // `onSubmitEditing` never fired and the keyboard's «Поиск» key did nothing.
                   submitBehavior="submit"
                   returnKeyType="search"
-                  onContentSizeChange={() => { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); }}
                 />
                 <Pressable onPress={handleSend} disabled={!input.trim() || isSearching} style={{ alignSelf: 'flex-end', width: 28, height: 28, borderRadius: 14, backgroundColor: input.trim() ? theme.colors.accent.primary : 'transparent', alignItems: 'center', justifyContent: 'center', marginLeft: 8, marginBottom: 1 }}>
                   <Feather name="search" size={13} color={input.trim() ? '#FFFFFF' : theme.colors.text.tertiary} />

@@ -36,7 +36,9 @@ import { useChatKeyboardMode } from '../../src/hooks/useChatKeyboardMode';
 import { useScreenMountMark } from '../../src/hooks/useScreenMountMark';
 
 // The app's own icon, in the circle at the right of the header (San AI is the app's own assistant).
-const APP_ICON = require('../../assets/icon.png');
+// The 36 pt circle gets the small copy (48/96/144 px by screen density). `icon.png` is 1024 px: a
+// 4 MB bitmap to decode and upload to the GPU on every first open, for a 36 pt dot.
+const APP_ICON = require('../../assets/app-icon-small.png');
 
 // Enable LayoutAnimation on Android (no-op on iOS).
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -1120,7 +1122,9 @@ export default function AIChatScreen() {
                   multiline
                   textAlignVertical="center"
                   style={{ flex: 1, fontSize: 14, color: theme.colors.text.primary, maxHeight: 100, paddingTop: 0, paddingBottom: 0, minHeight: 22, lineHeight: 20, alignSelf: 'center' }}
-                  onContentSizeChange={() => { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); }}
+                  // No LayoutAnimation on content-size change: it is global, so it also animated whatever else
+                  // the next commit laid out (the transcript arriving on open), and Fabric snaps the field
+                  // anyway. The field sizes itself, as in ChatInputBar.
                 />
                 <Pressable onPress={handleSend} disabled={!input.trim() || isLoading} style={{ alignSelf: 'flex-end', width: 28, height: 28, borderRadius: 14, backgroundColor: input.trim() ? theme.colors.accent.primary : 'transparent', alignItems: 'center', justifyContent: 'center', marginLeft: 8, marginBottom: 1 }}>
                   <Feather name="send" size={13} color={input.trim() ? '#FFFFFF' : theme.colors.text.tertiary} />
@@ -1136,7 +1140,6 @@ export default function AIChatScreen() {
                   multiline
                   textAlignVertical="center"
                   style={{ flex: 1, fontSize: 14, color: theme.colors.text.primary, maxHeight: 100, paddingTop: 0, paddingBottom: 0, minHeight: 22, lineHeight: 20, alignSelf: 'center' }}
-                  onContentSizeChange={() => { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); }}
                 />
                 <Pressable onPress={handleSend} disabled={!input.trim() || isLoading} style={{ alignSelf: 'flex-end', width: 28, height: 28, borderRadius: 14, backgroundColor: input.trim() ? theme.colors.accent.primary : 'transparent', alignItems: 'center', justifyContent: 'center', marginLeft: 8, marginBottom: 1 }}>
                   <Feather name="send" size={13} color={input.trim() ? '#FFFFFF' : theme.colors.text.tertiary} />
