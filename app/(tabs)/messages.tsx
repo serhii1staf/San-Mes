@@ -40,7 +40,7 @@ import { CollapsingSearchField, SEARCH_ZONE_HEIGHT } from '../../src/components/
 import { UserBadge } from '../../src/components/ui/UserBadge';
 import { useChatStore, useEntityStore, useAuthStore } from '../../src/store';
 import { useBlockedUsersStore } from '../../src/store/blockedUsersStore';
-import { syncConversations, syncProfiles } from '../../src/services/syncService';
+import { syncConversations } from '../../src/services/syncService';
 import { prefetchRecentChatMedia } from '../../src/services/messagesPrefetch';
 import { kvGetJSONSync, kvSetJSON, kvWarm } from '../../src/services/kvStore';
 import { useMiniAppsStore, type MiniApp } from '../../src/store/miniAppsStore';
@@ -2017,8 +2017,10 @@ export default function MessagesScreen() {
     if (!userId) return;
     const handle = InteractionManager.runAfterInteractions(() => {
       syncConversations(userId);
-      // Sync profiles too so verified badges / widgets resolve for chat participants.
-      syncProfiles();
+      // No `syncProfiles()` here any more. It fetches the fifty NEWEST accounts on the service (the
+      // search tab's discover list), not this user's chat partners, so it could only ever fill a
+      // participant's badge by coincidence. The conversations sync above already carries each
+      // participant's verified flag and badge on the row.
     });
     return () => handle.cancel();
   }, [userId]);

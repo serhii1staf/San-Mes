@@ -194,6 +194,11 @@ export async function syncProfiles(): Promise<void> {
           links: (profile as any).links ? JSON.stringify((profile as any).links) : null,
           badge: (profile as any).badge || null,
           is_verified: (profile as any).is_verified || false,
+          // The list endpoint serves it (PROFILE_PUBLIC_COLUMNS in the Worker), and `syncProfile` and
+          // the chat's own fetch both keep it. Dropped here, every bulk sync replaced a cached `true`
+          // with nothing: the chat's capture guard, which reads the cached profile first, stayed off
+          // until its own fetch came back, and the next fetch wrote the profile back again.
+          screenshots_disabled: !!(profile as any).screenshots_disabled,
           created_at: profile.created_at || null,
           updated_at: profile.updated_at || null,
         };

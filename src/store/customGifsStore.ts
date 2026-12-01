@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { kvGetJSONSync, kvSetJSON } from '../services/kvStore';
+import { getCacheAccount } from '../services/cacheAccount';
 import type { GiphyItem } from '../services/giphy';
 
 /**
@@ -98,15 +99,25 @@ function idForUrl(url: string): string {
   return 'custom:' + url;
 }
 
+/** The account whose namespace `items` was read from (kvStore namespaces the key). */
+let loadedFor: string | null = null;
 function load(): CustomGif[] {
+  loadedFor = getCacheAccount();
   const rows = kvGetJSONSync<CustomGif[]>(KEY, []);
   return Array.isArray(rows) ? rows : [];
 }
 
-export const useCustomGifs = create<CustomGifsState>((set, get) => ({
+export const useCustomGifs = create<CustomGifsState>((set, get) => {
+  // The list is per account; after a switch the one in memory is the previous account's. Re-read it
+  // before any change, so it is neither shown nor written under the new account.
+  const ensureAccount = (): void => {
+    if (getCacheAccount() !== loadedFor) set({ items: load() });
+  };
+  return {
   items: load(),
 
   add: (url) => {
+    ensureAccount();
     const clean = url.trim();
     if (!clean) return;
     const id = idForUrl(clean);
@@ -127,6 +138,7 @@ export const useCustomGifs = create<CustomGifsState>((set, get) => ({
   },
 
   addMany: (urls, packName) => {
+    ensureAccount();
     const clean = urls.map((u) => (u || '').trim()).filter(Boolean);
     if (clean.length === 0) return;
     const incomingIds = new Set(clean.map(idForUrl));
@@ -152,12 +164,14 @@ export const useCustomGifs = create<CustomGifsState>((set, get) => ({
   },
 
   remove: (id) => {
+    ensureAccount();
     const next = get().items.filter((g) => g.id !== id);
     set({ items: next });
     kvSetJSON(KEY, next);
   },
 
   removeMany: (ids) => {
+    ensureAccount();
     if (!ids || ids.length === 0) return;
     const drop = new Set(ids);
     const next = get().items.filter((g) => !drop.has(g.id));
@@ -166,7 +180,8 @@ export const useCustomGifs = create<CustomGifsState>((set, get) => ({
   },
 
   hydrate: () => set({ items: load() }),
-}));
+  };
+});
 
 /** Extensions we accept without asking the network. */
 const DIRECT_MEDIA = /\.(gif|webp|png|jpe?g|apng)(\?|#|$)/i;

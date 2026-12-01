@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { kvGetJSONSync, kvSetJSON } from '../services/kvStore';
+import { getCacheAccount } from '../services/cacheAccount';
 
 /**
  * pinnedMessagesStore — pinned messages per conversation.
@@ -52,6 +53,8 @@ interface PinnedMessagesState {
   unpinAll: (conversationId: string) => void;
   /** Pin, or unpin when `messageId` is already pinned. */
   toggle: (conversationId: string, messageId: string) => void;
+  /** Re-read the map for the active account. Called by `switchAccount` right after the namespace moves. */
+  rehydrate: () => void;
 }
 
 /** Stable empty array so selectors never hand out a fresh reference on a miss. */
@@ -66,7 +69,16 @@ const NO_PINS: string[] = [];
  * wrapping each value in an array, so anyone who pinned a message on the previous
  * build keeps it.
  */
+/**
+ * The account whose namespace `pinned` was read from. The map is per account (kvStore namespaces the
+ * key), so after an account switch the one in memory belongs to the previous account: its pins shown
+ * in the new account's chats, and written into the new namespace by the next pin. See the `set`
+ * wrapper in the store.
+ */
+let loadedFor: string | null = null;
+
 function loadPinned(): PinMap {
+  loadedFor = getCacheAccount();
   const raw = kvGetJSONSync<unknown>(STORAGE_KEY, {});
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: PinMap = {};
@@ -85,7 +97,14 @@ function persist(pinned: PinMap): void {
   kvSetJSON(STORAGE_KEY, pinned);
 }
 
-export const usePinnedMessagesStore = create<PinnedMessagesState>()((set) => ({
+export const usePinnedMessagesStore = create<PinnedMessagesState>()((rawSet) => {
+  // Every mutator below writes through `set`, so the account check sits here once: when the namespace
+  // pointer has moved since `pinned` was read, re-read it before the change is applied.
+  const set = ((...args: unknown[]) => {
+    if (getCacheAccount() !== loadedFor) rawSet({ pinned: loadPinned() });
+    return (rawSet as (...a: unknown[]) => void)(...args);
+  }) as typeof rawSet;
+  return {
   pinned: loadPinned(),
 
   pin: (conversationId, messageId) =>
@@ -147,7 +166,10 @@ export const usePinnedMessagesStore = create<PinnedMessagesState>()((set) => ({
       persist(pinned);
       return { pinned };
     }),
-}));
+
+  rehydrate: () => rawSet({ pinned: loadPinned() }),
+  };
+});
 
 /**
  * Selector factory for a conversation's pinned message ids.
