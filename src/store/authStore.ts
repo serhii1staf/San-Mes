@@ -57,6 +57,25 @@ interface AuthStoreState {
   restoreSession: () => Promise<boolean>;
 }
 
+/**
+ * Field-by-field equality for two user records. A key that is missing counts as `undefined`: the
+ * persisted copy went through JSON, which drops `undefined` fields. `links` is compared by value.
+ */
+function sameUser(a: User | null | undefined, b: User): boolean {
+  if (!a) return false;
+  const x = a as unknown as Record<string, unknown>;
+  const y = b as unknown as Record<string, unknown>;
+  const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
+  for (const k of keys) {
+    const p = x[k];
+    const q = y[k];
+    if (Object.is(p, q)) continue;
+    if (p && q && typeof p === 'object' && typeof q === 'object' && JSON.stringify(p) === JSON.stringify(q)) continue;
+    return false;
+  }
+  return true;
+}
+
 export const useAuthStore = create<AuthStoreState>()(
   persist(
     (set, get) => ({
@@ -122,33 +141,36 @@ export const useAuthStore = create<AuthStoreState>()(
             return true;
           }
           const existing = get().user;
-          set({
-            user: {
-              id: profile.id,
-              username: profile.username,
-              displayName: profile.display_name,
-              emoji: profile.emoji,
-              bio: profile.bio,
-              deviceKey: profile.device_key,
-              badge: profile.badge || undefined,
-              is_verified: !!profile.is_verified,
-              bannerUrl: profile.banner_url || undefined,
-              themeId: profile.theme_id || undefined,
-              // Kept as it is when the answer does not carry the field. A Worker that did not
-              // project it is exactly why the switch kept turning itself off: this ran on every
-              // launch and foreground and wrote `false` over the owner's choice.
-              screenshots_disabled:
-                (profile as any).screenshots_disabled != null
-                  ? !!(profile as any).screenshots_disabled
-                  : !!existing?.screenshots_disabled,
-              links: (profile.links || undefined) as any,
-              // Preserve the in-memory PIN if the user already entered
-              // one this session — the Worker doesn't send it back.
-              pin: existing?.pin,
-            },
-            token: tok,
-            isAuthenticated: true,
-          });
+          const nextUser: User = {
+            id: profile.id,
+            username: profile.username,
+            displayName: profile.display_name,
+            emoji: profile.emoji,
+            bio: profile.bio,
+            deviceKey: profile.device_key,
+            badge: profile.badge || undefined,
+            is_verified: !!profile.is_verified,
+            bannerUrl: profile.banner_url || undefined,
+            themeId: profile.theme_id || undefined,
+            // Kept as it is when the answer does not carry the field. A Worker that did not
+            // project it is exactly why the switch kept turning itself off: this ran on every
+            // launch and foreground and wrote `false` over the owner's choice.
+            screenshots_disabled:
+              (profile as any).screenshots_disabled != null
+                ? !!(profile as any).screenshots_disabled
+                : !!existing?.screenshots_disabled,
+            links: (profile.links || undefined) as any,
+            // Preserve the in-memory PIN if the user already entered
+            // one this session — the Worker doesn't send it back.
+            pin: existing?.pin,
+          };
+          // The answer usually matches what is already held. Writing it anyway made a new `user`
+          // object on every launch and every foreground: each screen that selects the user
+          // re-rendered, and the persisted auth state was serialised and written again.
+          const s = get();
+          if (!(s.token === tok && s.isAuthenticated && sameUser(existing, nextUser))) {
+            set({ user: nextUser, token: tok, isAuthenticated: true });
+          }
           // Re-scope the per-account cache + sync throttle to the
           // token's profile id. If the persisted zustand user and the
           // token's user disagree (interrupted account switch / token
@@ -161,20 +183,25 @@ export const useAuthStore = create<AuthStoreState>()(
           try {
             void (async () => {
               try {
-                const { setCacheAccount } = await import('../services/cacheService');
+                const { setCacheAccount, getCacheAccount } = await import('../services/cacheService');
+                const moved = getCacheAccount() !== profile.id;
                 setCacheAccount(profile.id);
-                // The namespace pointer just moved. Unread counts and read watermarks were read
-                // under whatever it was before (`anon` on a cold start), so re-read them now —
-                // otherwise `reconcile` can run against empty maps and overwrite the real ones.
-                // See the header of chatUnreadStore.
-                try {
-                  const { useChatUnread } = await import('./chatUnreadStore');
-                  useChatUnread.getState().rehydrate();
-                } catch {}
-                try {
-                  const { syncMiniAppsAccount } = await import('./miniAppsStore');
-                  syncMiniAppsAccount();
-                } catch {}
+                // When the namespace pointer just moved, unread counts and read watermarks were read
+                // under whatever it was before, so re-read them now — otherwise `reconcile` can run
+                // against empty maps and overwrite the real ones. See the header of chatUnreadStore.
+                // Only then: this runs on every launch and foreground, the root layout has already
+                // re-read them for the account it set, and each re-read hands out new maps, which
+                // re-renders every unread badge.
+                if (moved) {
+                  try {
+                    const { useChatUnread } = await import('./chatUnreadStore');
+                    useChatUnread.getState().rehydrate();
+                  } catch {}
+                  try {
+                    const { syncMiniAppsAccount } = await import('./miniAppsStore');
+                    syncMiniAppsAccount();
+                  } catch {}
+                }
               } catch {}
               try {
                 const { setThrottleAccount } = await import('../services/syncThrottle');

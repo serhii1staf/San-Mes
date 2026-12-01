@@ -59,6 +59,12 @@ class PerfMonitorErrorBoundary extends React.Component<
 }
 
 export function PerfMonitorBubble() {
+  // Off by default, and then nothing of it is mounted. The inner component used to mount for every
+  // user and return null at the bottom: its perfMonitor subscription still re-rendered it on every
+  // navigation and mark, two times a second at most, to draw nothing. Turning the monitor off
+  // unmounts it, and its effect cleanup stops the sampler as before.
+  const enabled = useSettingsStore((s) => s.perfMonitorEnabled);
+  if (!enabled) return null;
   return (
     <PerfMonitorErrorBoundary>
       <PerfMonitorBubbleInner />
