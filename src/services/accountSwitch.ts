@@ -33,7 +33,6 @@ import { useChatStore } from '../store/chatStore';
 import { useBlockedUsersStore } from '../store/blockedUsersStore';
 import { useChatUnread } from '../store/chatUnreadStore';
 import { syncMiniAppsAccount } from '../store/miniAppsStore';
-import { syncOfficialChannelAccount } from '../store/officialChannelStore';
 import { disconnectRealtime } from './realtime/ably';
 
 export function switchAccount(accountId: string | null | undefined): void {
@@ -43,8 +42,6 @@ export function switchAccount(accountId: string | null | undefined): void {
   try { resetAllThrottles?.(); } catch {}
   // The mini-apps list is stored per account: show the new account's (or none), not the old one.
   try { syncMiniAppsAccount(); } catch {}
-  // And whether the official channel is in the chat list.
-  try { syncOfficialChannelAccount(); } catch {}
 
   // 2) Wipe in-memory state from the previous account. These are pure
   //    setState calls that fan out to subscribers — they're cheap on

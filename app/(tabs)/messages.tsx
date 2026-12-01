@@ -45,8 +45,6 @@ import { useMiniAppsStore, type MiniApp } from '../../src/store/miniAppsStore';
 import { useChatSettingsStore, GLOBAL_CHAT_SETTINGS_KEY } from '../../src/store/chatSettingsStore';
 import { triggerHaptic } from '../../src/utils/haptics';
 import { useT, t as tStatic, useI18nStore } from '../../src/i18n/store';
-import { useOfficialChannelInList } from '../../src/store/officialChannelStore';
-import { OfficialChannelRow } from '../../src/components/chat/OfficialChannelRow';
 import { Conversation } from '../../src/types';
 import { useTabBarStore } from '../../src/store/tabBarStore';
 import { emojiTextStyle } from '../../src/components/ui/emojiText';
@@ -1876,12 +1874,8 @@ export default function MessagesScreen() {
   const locale = useI18nStore((s) => s.locale);
 
   // San AI / Music chats are no longer surfaced in this list — they live
-  // exclusively behind the FAB. The official channel is, once the user added it from its own screen
-  // (asked: reachable from the list or from the pencil menu, the user's choice). It sits above the
-  // list rather than in it: the list's `getItemLayout` and the drag-reorder slot maths count rows
-  // from the top, and a header would offset both.
-  const channelInList = useOfficialChannelInList();
-  const specialChats = channelInList && !editMode ? <OfficialChannelRow /> : null;
+  // exclusively behind the FAB. The list shows only real conversations.
+  const specialChats = null;
 
   // ── THE CACHE IS READ ON MOUNT, NOT AFTER THE TRANSITION ──────────────────
   //
@@ -2850,13 +2844,6 @@ function ComposeMenu({
           label={t('messages.fab.music')}
           tint={accent}
           onPress={() => navigate(() => router.push('/chat/music' as any))}
-        />
-        <FabSeparator color={borderColor} />
-        <FabMenuItem
-          icon="campaign"
-          label={t('messages.fab.channel')}
-          tint={accent}
-          onPress={() => navigate(() => router.push('/chat/channel' as any))}
         />
         <FabSeparator color={borderColor} />
         <FabMenuItem
