@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { View, FlatList, ScrollView, TextInput, Pressable, Platform, StyleSheet, Alert, Animated, ActivityIndicator, Dimensions, Keyboard, InteractionManager, AppState, type ViewToken } from 'react-native';
 import { useReanimatedKeyboardAnimation, useKeyboardHandler } from 'react-native-keyboard-controller';
-import { FlashList, useRecyclingState, type FlashListRef } from '@shopify/flash-list';
+import { FlashList, useRecyclingState, type FlashListProps, type FlashListRef } from '@shopify/flash-list';
 import Reanimated, { useAnimatedStyle, interpolate, useSharedValue, withSpring, withTiming, withSequence, withDelay, runOnJS, useAnimatedRef, measure, Easing, FadeInDown, type SharedValue } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import * as Clipboard from 'expo-clipboard';
@@ -43,6 +43,7 @@ import { getRealtime, chatChannelName } from '../../src/services/realtime/ably';
 import { leaseChannel } from '../../src/services/realtime/channelLease';
 import { useContextMenuGuard } from '../../src/hooks/useContextMenuGuard';
 import { useChatStore, useEntityStore, useConnectivityStore, useAuthStore } from '../../src/store';
+import { useShallow } from 'zustand/react/shallow';
 import { usePinnedMessagesStore, selectPinnedIds, resolvePinned } from '../../src/store/pinnedMessagesStore';
 import { openShareSheet } from '../../src/store/shareSheetStore';
 import { useChatSettingsStore, GLOBAL_CHAT_SETTINGS_KEY, DEFAULT_CHAT_SETTINGS } from '../../src/store/chatSettingsStore';
@@ -850,6 +851,43 @@ const CHAT_IMG_MAX_H = 340;
 const MULTI_IMG_SIZE = CHAT_MULTI_IMG_SIZE;
 /** The transcript's pre-render window while the chat's push animation is still running, in px. */
 const OPENING_DRAW_DISTANCE = 40;
+
+type TranscriptListProps = Omit<FlashListProps<ChatMessage>, 'drawDistance'> & {
+  listRef: React.RefObject<FlashListRef<ChatMessage> | null>;
+  /** The full pre-render window for this device and power state (`renderBudget().drawDistance`). */
+  maxDrawDistance: number;
+};
+
+/**
+ * The transcript's FlashList and its pre-render window: almost nothing beyond the viewport while the
+ * push animation runs, then grown to the budget in two steps, one frame apart. FlashList doubles the
+ * window at the newest end of an inverted list (the unused buffer below the last message moves above
+ * it), so the full 250 is ~500 pt of older history, six or eight bubbles. Built in the open commit they
+ * made the slide heavier; built in one go right after it, they were one long frame.
+ *
+ * The window is state HERE rather than in the chat screen so that each step re-renders the list
+ * alone. Held by the screen, the two steps re-ran the whole chat body twice after every open.
+ * `useTransitionSettled` remembers the route, so this instance flips with the screen's.
+ */
+function TranscriptList({ listRef, maxDrawDistance, ...listProps }: TranscriptListProps) {
+  const settled = useTransitionSettled();
+  const [drawDistance, setDrawDistance] = useState(OPENING_DRAW_DISTANCE);
+  useEffect(() => {
+    if (!settled || drawDistance >= maxDrawDistance) return;
+    const raf = requestAnimationFrame(() => {
+      setDrawDistance((d) => Math.min(maxDrawDistance, d * 3));
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [settled, drawDistance, maxDrawDistance]);
+  return (
+    <FlashList
+      ref={listRef}
+      {...listProps}
+      // Always a number: FlashList keeps the previous value when this prop is `undefined`.
+      drawDistance={Math.min(drawDistance, maxDrawDistance)}
+    />
+  );
+}
 
 /**
  * The box used when a photo's real dimensions are not known yet.
@@ -2775,13 +2813,26 @@ export default function ChatScreen() {
 
   // ONE ROW, NOT THE WHOLE LIST. This used to select `s.conversations` and `find` outside the
   // selector, so every `setConversations` anywhere in the app re-rendered this chat — and
-  // `reconcileConversation` fires one on every single send. `find` returns the EXISTING element, so
-  // a new array holding an unchanged row yields the same reference and Zustand bails out on
-  // `Object.is`. Nothing is constructed in the selector, so this cannot trip React 19's
-  // "getSnapshot should be cached" rule either.
+  // `reconcileConversation` fires one on every single send.
+  // AND ONLY THE PEER'S FIELDS OF IT, compared shallowly. The row is replaced whenever its unread
+  // count or last message changes: on the open itself (the unread clear) and on every message sent
+  // or received. Selecting the row re-ran this whole screen for each of those, for fields it never
+  // reads. `useShallow` hands back the previous object while the six values are equal.
   // By the canonical id first: on a profile-entry open the route id is the peer's user id, which no
   // row carries.
-  const entityConv = useEntityStore((s) => s.conversations.find((c) => c.id === conversationId) || s.conversations.find((c) => c.id === id));
+  const entityConv = useEntityStore(useShallow((s) => {
+    const row = s.conversations.find((c) => c.id === conversationId) || s.conversations.find((c) => c.id === id);
+    return row
+      ? {
+          participantId: row.participantId,
+          participantName: row.participantName,
+          participantEmoji: row.participantEmoji,
+          participantUsername: row.participantUsername,
+          participantVerified: row.participantVerified,
+          participantBadge: row.participantBadge,
+        }
+      : undefined;
+  }));
   const participantId = paramParticipantId || entityConv?.participantId || (conversation as any)?.participantId || id;
   // For the realtime handlers, which are set up once per conversation (see "ONLY THE AUTHOR").
   const participantIdRef = useRef(participantId);
@@ -2823,21 +2874,9 @@ export default function ChatScreen() {
   const storeChat = (myStoreMessages || []) as ChatMessage[];
   const chatMessages = storeChat.length > 0 ? storeChat : seedMessages;
 
-  // Frame budget for this device and power state (see src/utils/renderBudget.ts).
+  // Frame budget for this device and power state (see src/utils/renderBudget.ts). The transcript's
+  // pre-render window grows to it after the push; see `TranscriptList`.
   const chatBudget = useRenderBudget();
-  // The transcript's pre-render window: almost nothing beyond the viewport while the push animation
-  // runs, then grown to the budget in two steps, one frame apart. FlashList doubles the window at the
-  // newest end of an inverted list (the unused buffer below the last message moves above it), so the
-  // full 250 is ~500 pt of older history, six or eight bubbles. Built in the open commit they made the
-  // slide heavier; built in one go right after it, they were one long frame.
-  const [transcriptDrawDistance, setTranscriptDrawDistance] = useState(OPENING_DRAW_DISTANCE);
-  useEffect(() => {
-    if (!transitionSettled || transcriptDrawDistance >= chatBudget.drawDistance) return;
-    const raf = requestAnimationFrame(() => {
-      setTranscriptDrawDistance((d) => Math.min(chatBudget.drawDistance, d * 3));
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [transitionSettled, transcriptDrawDistance, chatBudget.drawDistance]);
 
   /**
    * Set when `conversationId` changes because the SAME chat got its canonical id
@@ -4428,8 +4467,8 @@ export default function ChatScreen() {
   const displayName = chatLocalName || conversation?.participantName || peerProfile?.display_name || entityConv?.participantName || t('chat.fallback_name');
   const displayEmoji = (conversation as any)?.participantEmoji || peerProfile?.emoji || entityConv?.participantEmoji || '😊';
   const displayUsername: string = peerProfile?.username || entityConv?.participantUsername || '';
-  const displayVerified = profileData?.is_verified || cachedProfile?.is_verified || (entityConv as any)?.participantVerified || false;
-  const displayBadge = profileData?.badge || cachedProfile?.badge || (entityConv as any)?.participantBadge || null;
+  const displayVerified = profileData?.is_verified || cachedProfile?.is_verified || entityConv?.participantVerified || false;
+  const displayBadge = profileData?.badge || cachedProfile?.badge || entityConv?.participantBadge || null;
   const profileId = participantId;
 
   // ── THE HEADER IS THE PEER'S BANNER ────────────────────────────────────────
@@ -5214,7 +5253,9 @@ export default function ChatScreen() {
 
   useEffect(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) { setSearchMatches([]); setSearchActiveIdx(0); return; }
+    // Keep the same empty array. With no query this runs on every transcript change (the open, each
+    // message), and a fresh `[]` re-rendered the whole chat every time.
+    if (!q) { setSearchMatches((prev) => (prev.length === 0 ? prev : [])); setSearchActiveIdx(0); return; }
     const timer = setTimeout(() => {
       const matches: number[] = [];
       for (let i = 0; i < chatMessages.length; i++) {
@@ -7538,8 +7579,8 @@ export default function ChatScreen() {
   // unreachable.
   const transcriptEl = useMemo(
     () => (
-        <FlashList
-          ref={flatListRef}
+        <TranscriptList
+          listRef={flatListRef}
           data={windowedMessages}
           keyExtractor={chatKeyExtractor}
           getItemType={chatGetItemType}
@@ -7566,10 +7607,8 @@ export default function ChatScreen() {
           // of row construction plus image decodes landing on the same frames.
           // Halved again on weak hardware and in Low Power Mode.
           // And almost nothing beyond the viewport until the push animation is over: the rows
-          // above the first screen are history nobody sees during the slide. See
-          // `transcriptDrawDistance`. Always a number: FlashList keeps the previous value when
-          // this prop is `undefined`.
-          drawDistance={Math.min(transcriptDrawDistance, chatBudget.drawDistance)}
+          // above the first screen are history nobody sees during the slide. See `TranscriptList`.
+          maxDrawDistance={chatBudget.drawDistance}
           // ── BOUND THE RECYCLE POOL ────────────────────────────────────────────
           //
           // From the FlashList v2 prop docs: "Maximum number of items in the recycle pool. These
@@ -7621,7 +7660,7 @@ export default function ChatScreen() {
           scrollEventThrottle={32}
         />
     ),
-    [windowedMessages, renderItem, chatBudget.drawDistance, transcriptDrawDistance, listHeaderEl, listFooterEl,
+    [windowedMessages, renderItem, chatBudget.drawDistance, listHeaderEl, listFooterEl,
      chatKeyExtractor, chatGetItemType, onStartReached, onChatScroll, viewabilityConfig,
      onViewableItemsChanged, onListCommitLayout],
   );

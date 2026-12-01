@@ -1,7 +1,10 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Pressable, StyleSheet, Platform, LayoutChangeEvent, Text as RNText, Image } from 'react-native';
 import { BottomTabBarProps } from '@react-navigation/bottom-tabs';
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
+// React Navigation's useFocusEffect, not expo-router's, which renders the bar a second time after it
+// mounts. See src/hooks/useChatKeyboardMode.ts.
+import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather, FontAwesome5, Ionicons } from '@expo/vector-icons';
