@@ -21,10 +21,17 @@
  * what reads as glass at this size; what it gives up is the bend at the very edge. Never under an
  * animated opacity: the callers slide these on transforms only, which a blur view tolerates.
  *
+ * The rim is the one drawn for the button's own size (`rimFor`). It used to be the tab bar dial's
+ * (49 pt) on every size, which iOS stretched with trilinear filtering: reported as uneven outlines on
+ * the photo viewer's 42 pt buttons, where its band came out about a quarter fainter and softer, by
+ * different amounts round the circle. These rims also carry glisse's faint edge line all the way
+ * round, because these buttons have no hairline border: the outline was only where the rim is lit.
+ *
  * Android keeps our glass, whose frosted control there is a flat body with the lit rim and records
- * nothing from beneath (SanGlassSurface.tsx), so it costs nothing when it moves. Apple's own glass on
- * an older iOS 26 binary is composited by the system and stays. With the glass switched off it is the
- * app's blur, as before.
+ * nothing from beneath (SanGlassSurface.tsx), so it costs nothing when it moves. That rim is stroked by
+ * the native view at its own size (SanGlassView.kt, `drawRim`), so no image is stretched there. Apple's
+ * own glass on an older iOS 26 binary is composited by the system and stays. With the glass switched
+ * off it is the app's blur, as before.
  */
 import React, { memo } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
@@ -32,7 +39,24 @@ import { BlurView as ExpoBlurView } from 'expo-blur';
 import { GlassBg, useLiquidGlassActive } from './LiquidGlass';
 import { useGlassSurfacesActive } from './SanGlassSurface';
 import { AppBlurView } from './AppBlurView';
-import { GlassRim } from './GlassRim';
+import { GlassRim, type GlassRimShape } from './GlassRim';
+
+/** The rims drawn for this surface, by diameter (scripts/gen-glass-maps.mjs). */
+const RIMS_BY_DIAMETER: readonly (readonly [number, GlassRimShape])[] = [
+  [42, 'round42'],
+  [46, 'round46'],
+  [54, 'round54'],
+];
+
+/** The rim drawn for this size; a size without one of its own takes the nearest. */
+function rimFor(radius: number): GlassRimShape {
+  const diameter = radius * 2;
+  let best = RIMS_BY_DIAMETER[0];
+  for (const entry of RIMS_BY_DIAMETER) {
+    if (Math.abs(entry[0] - diameter) < Math.abs(best[0] - diameter)) best = entry;
+  }
+  return best[1];
+}
 
 export const OverlayButtonSurface = memo(function OverlayButtonSurface({
   radius,
@@ -51,12 +75,15 @@ export const OverlayButtonSurface = memo(function OverlayButtonSurface({
   const tint = tintColor ? <View style={[StyleSheet.absoluteFill, { backgroundColor: tintColor }]} /> : null;
 
   if (ours && Platform.OS === 'ios') {
+    // No clip of its own: the button's (see `radius`) is the one the blur needs. A second clip on the
+    // same circle multiplied the anti-aliased edge pixels again, which thinned the rim by different
+    // amounts round the circle.
     return (
-      <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: radius, overflow: 'hidden' }]}>
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         <ExpoBlurView intensity={42} tint="dark" style={StyleSheet.absoluteFill} />
         <View style={[StyleSheet.absoluteFill, styles.darken]} />
         {tint}
-        <GlassRim shape="dial" />
+        <GlassRim shape={rimFor(radius)} />
       </View>
     );
   }

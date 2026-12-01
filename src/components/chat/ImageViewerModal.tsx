@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Pressable, StyleSheet, Dimensions, FlatList, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { View, Pressable, StyleSheet, Dimensions, FlatList, BackHandler, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Reanimated, {
@@ -192,7 +192,20 @@ const DOUBLE_TAP_ZOOM = 2.5;
 /** Settling after a pinch or after a drag past an edge: quick, no overshoot. */
 const SNAP_SPRING = { damping: 26, stiffness: 300, mass: 0.8 };
 const ZOOM_TIMING = { duration: 280, easing: Easing.bezier(0.25, 0.1, 0.25, 1) };
-const CHROME_TOGGLE = { duration: 240, easing: Easing.out(Easing.cubic) };
+
+// ── THE TAP'S SLIDE: EVEN, AND ONLY JUST PAST THE EDGE (Nov 2026) ────────────────────────────────
+//
+// Reported: when a tap hides the buttons and the author row, they go up and down "too abruptly, as if
+// with lag". The slide was `Easing.out(cubic)` over 240 ms across the full exit distance (160 pt up,
+// 220 down), so it ran fastest on its first frame and mostly off screen: a 96 pt footer was gone about
+// 40 ms after it started to move, and coming back it stayed out of sight for the first 60 ms. Now each
+// group travels only just past its own edge (measured, see `closeEnd`) on the standard ease-in-out
+// (Core Animation's `easeInEaseOut`), so it is in view for the whole slide in both directions and never
+// starts or stops at speed. Translation only, like every other motion of the chrome. The wait before
+// the slide starts is the double tap's; see `doubleTapGesture`.
+const CHROME_TOGGLE = { duration: 300, easing: Easing.bezier(0.42, 0, 0.58, 1) };
+/** How far past its edge the tap parks the chrome: clear of the caption's text shadow. */
+const CHROME_PARK_MARGIN = 8;
 
 /**
  * How far a photo shown `fit` points wide at 1x, enlarged to `scale`, may move from the centre along
@@ -489,6 +502,18 @@ function ImageViewerModalComponent({
     });
   }, [slide, enter, onClose, chromeExit]);
 
+  // Android's back button closes the photo, not the screen under it. The viewer is drawn inside the
+  // screen rather than in a Modal, so the press went to the navigator: one press left the whole chat
+  // with the photo still open on it.
+  useEffect(() => {
+    if (!mounted) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      requestClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [mounted, requestClose]);
+
   /**
    * Hand the close back to the parent WITHOUT animating anything.
    *
@@ -671,6 +696,25 @@ function ImageViewerModalComponent({
   // matches that rather than inventing a different rhythm.
   const CHROME_EXIT_MS = 160;
 
+  // Where the chrome ends, for the tap's slide (see `CHROME_TOGGLE`): the bottom edges of the close
+  // button and of the author row, and the height of the footer, which is pinned to the bottom (a caption
+  // makes it taller). Measured, because the header and the footer are the callers'; until then, the
+  // exit distances. Layout only: the toggle itself stays a shared value set in the tap's worklet.
+  const closeEnd = useSharedValue(-CHROME_EXIT_UP);
+  const headerEnd = useSharedValue(0);
+  const footerHeight = useSharedValue(CHROME_EXIT_DOWN);
+  const onCloseLayout = useCallback((e: LayoutChangeEvent) => {
+    const { y, height } = e.nativeEvent.layout;
+    closeEnd.value = y + height;
+  }, [closeEnd]);
+  const onHeaderLayout = useCallback((e: LayoutChangeEvent) => {
+    const { y, height } = e.nativeEvent.layout;
+    headerEnd.value = y + height;
+  }, [headerEnd]);
+  const onFooterLayout = useCallback((e: LayoutChangeEvent) => {
+    footerHeight.value = e.nativeEvent.layout.height;
+  }, [footerHeight]);
+
   // Top chrome (close button, author row) slides DOWN into place — from -22 pt to 0.
   const topChromeStyle = useAnimatedStyle(() => ({
     transform: [
@@ -678,8 +722,12 @@ function ImageViewerModalComponent({
         translateY:
           interpolate(enter.value, [0, 1], [-22, 0], Extrapolation.CLAMP) +
           interpolate(Math.abs(dragY.value), [0, 80], [0, CHROME_EXIT_UP], Extrapolation.CLAMP) +
-          // A single tap on the photo parks it off the same edge (and back).
-          Math.max(chromeExit.value, chromeHidden.value) * CHROME_EXIT_UP,
+          // A close sends it the exit distance; a single tap on the photo parks it just past the top
+          // edge (and back). Whichever is further, as when both used the exit distance.
+          Math.min(
+            chromeExit.value * CHROME_EXIT_UP,
+            -chromeHidden.value * (Math.max(closeEnd.value, headerEnd.value) + CHROME_PARK_MARGIN),
+          ),
       },
     ],
   }));
@@ -691,7 +739,10 @@ function ImageViewerModalComponent({
         translateY:
           interpolate(enter.value, [0, 1], [22, 0], Extrapolation.CLAMP) +
           interpolate(Math.abs(dragY.value), [0, 80], [0, CHROME_EXIT_DOWN], Extrapolation.CLAMP) +
-          Math.max(chromeExit.value, chromeHidden.value) * CHROME_EXIT_DOWN,
+          Math.max(
+            chromeExit.value * CHROME_EXIT_DOWN,
+            chromeHidden.value * (footerHeight.value + CHROME_PARK_MARGIN),
+          ),
       },
     ],
   }));
@@ -943,8 +994,12 @@ function ImageViewerModalComponent({
       Gesture.Tap()
         .numberOfTaps(2)
         .maxDistance(24)
-        // The single tap waits this long for a second one (RNGH's default is 500 ms).
-        .maxDelay(250)
+        // How long after a finger lifts a second tap may still begin, and so how long a single tap
+        // waits before the chrome moves. 200 ms is Gesture Handler's native default on both platforms
+        // (RNTapHandler.m `defaultMaxDelay`, TapGestureHandler.kt `DEFAULT_MAX_DELAY_MS`) and what this
+        // double tap had until it was set to 250 here to "lower" it: the JS docs say 500, the native
+        // code that runs says 200.
+        .maxDelay(200)
         .onEnd((e, success) => {
           if (!success) return;
           if (zoom.value > 1.01) {
@@ -1091,6 +1146,7 @@ function ImageViewerModalComponent({
         <Reanimated.View
           style={[styles.header, { top: topInset + 12 }, topChromeStyle]}
           pointerEvents="box-none"
+          onLayout={onHeaderLayout}
         >
           {header}
         </Reanimated.View>
@@ -1102,6 +1158,7 @@ function ImageViewerModalComponent({
         <Reanimated.View
           style={[styles.footer, { paddingBottom: bottomInset + 20 }, bottomChromeStyle]}
           pointerEvents="box-none"
+          onLayout={onFooterLayout}
         >
           {footer}
         </Reanimated.View>
@@ -1109,7 +1166,7 @@ function ImageViewerModalComponent({
 
       {/* Wrapped in an animated view so it fades WITH the drag and WITH the exit, instead of being
           cut off in one frame at the end — the reported dissolve artifact. */}
-      <Reanimated.View style={[styles.closeBtnWrap, { top: topInset + 12 }, topChromeStyle]}>
+      <Reanimated.View style={[styles.closeBtnWrap, { top: topInset + 12 }, topChromeStyle]} onLayout={onCloseLayout}>
         {/* Same component as the footer actions, so the X picks up liquid glass along with them
             rather than being the one control that stayed flat. */}
         <ViewerActionButton icon="x" onPress={requestClose} />

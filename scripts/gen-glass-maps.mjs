@@ -5,12 +5,15 @@
 // The formulas are glisse 0.6.0's (https://glisse.kelvinzhang.ca), ported unchanged: `rimMap` (the
 // lit band inside a glass edge), the highlight half of `selectionMaps` (the lifted tab-bar lens's
 // rainbow rim) and the lifted bar's radial glow. glisse draws them on a canvas at runtime; here they are
-// drawn once, at build time, because every size they are used at is a constant in CustomTabBar and
-// computing them in Hermes cost about 300 ms of JS on first launch (measured on the emulator).
+// drawn once, at build time, because every size they are used at is a constant (in CustomTabBar and in
+// the round buttons on OverlayButtonSurface) and computing them in Hermes cost about 300 ms of JS on
+// first launch (measured on the emulator).
 //
 // Re-run after changing any of the sizes below or the matching constants in
 // src/components/navigation/CustomTabBar.tsx (MAIN_CAPSULE_WIDTH, TAB_BAR_INNER_HEIGHT,
-// BAR_BORDER_RADIUS, PROFILE_CAPSULE_WIDTH, DIAL_BUTTON, the pill size).
+// BAR_BORDER_RADIUS, PROFILE_CAPSULE_WIDTH, DIAL_BUTTON, the pill size), or the sizes of the round
+// buttons that use OverlayButtonSurface (`ViewerActionButton` in src/components/chat/ImageViewerModal.tsx,
+// `RoundButton` in src/components/profile/ProfileQrOverlay.tsx).
 //
 // glisse is MIT licensed:
 //
@@ -201,6 +204,18 @@ const rims = {
   'rim-capsule': { width: 59, height: 59, radius: 29.5 },
   'rim-dial': { width: 49, height: 49, radius: 24.5 },
 };
+// The round buttons that float over a photo or the QR screen (OverlayButtonSurface): the photo viewer's
+// 42 pt controls and the QR screen's 46 and 54 pt ones, each at its own size. A rim drawn for another
+// size gets stretched, and iOS draws a stretched image with trilinear filtering: the dial's rim on a
+// 42 pt button came out about a quarter fainter and softer, by different amounts round the circle.
+// These buttons have no border, so they keep glisse's edge line, in the colour of the hairline the tab
+// bar's glass buttons draw in the dark theme. Without it the outline was only where the rim is lit.
+const OVERLAY_EDGE = [255, 255, 255, 0.12];
+const overlayRims = {
+  'rim-round42': { width: 42, height: 42, radius: 21 },
+  'rim-round46': { width: 46, height: 46, radius: 23 },
+  'rim-round54': { width: 54, height: 54, radius: 27 },
+};
 const LENS = { width: 76, height: 46, radius: 23 };
 
 mkdirSync(OUT, { recursive: true });
@@ -214,6 +229,9 @@ const save = (name, scale, map) => {
 for (const scale of [1, 2, 3]) {
   for (const [name, { width, height, radius }] of Object.entries(rims)) {
     save(name, scale, rimMap(width, height, radius, RIM_SHINE, scale));
+  }
+  for (const [name, { width, height, radius }] of Object.entries(overlayRims)) {
+    save(name, scale, rimMap(width, height, radius, RIM_SHINE, scale, OVERLAY_EDGE));
   }
   save('lens-shine-dark', scale, lensShineMap(LENS.width, LENS.height, LENS.radius, scale, false));
   save('lens-shine-light', scale, lensShineMap(LENS.width, LENS.height, LENS.radius, scale, true));
