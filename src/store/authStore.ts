@@ -1,24 +1,19 @@
 import { create } from 'zustand';
-import { persist, createJSONStorage, StateStorage } from 'zustand/middleware';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { persist, createJSONStorage } from 'zustand/middleware';
 import {
   clearAuthToken,
   getAuthToken,
   me as authMe,
   setAuthToken,
 } from '../services/authClient';
-
-const appStorage: StateStorage = {
-  setItem: async (name: string, value: string) => {
-    await AsyncStorage.setItem(name, value);
-  },
-  getItem: async (name: string) => {
-    return await AsyncStorage.getItem(name);
-  },
-  removeItem: async (name: string) => {
-    await AsyncStorage.removeItem(name);
-  },
-};
+// ── THE SIGNED-IN USER IS KNOWN BEFORE THE FIRST RENDER (Nov 2026) ───────────────────────────────
+//
+// With AsyncStorage the user arrived a native round trip after launch. The root layout's ready
+// effect (app/_layout.tsx) could then run first and call `setCacheAccount(undefined)`, so the session
+// read and wrote the `anon` cache until the next account change. From MMKV the store is hydrated
+// inside `create()`. The first launch after this change still reads AsyncStorage once (and copies it
+// into MMKV), exactly as before; see syncPersistStorage.
+import { syncPersistStorage } from './syncPersistStorage';
 
 export interface UserLink {
   type: string;
@@ -198,7 +193,7 @@ export const useAuthStore = create<AuthStoreState>()(
     }),
     {
       name: 'auth-state',
-      storage: createJSONStorage(() => appStorage),
+      storage: createJSONStorage(() => syncPersistStorage),
       partialize: (state) => ({
         user: state.user,
         token: state.token,
@@ -208,7 +203,9 @@ export const useAuthStore = create<AuthStoreState>()(
         if (state) {
           state.setHasHydrated(true);
         } else {
-          useAuthStore.setState({ hasHydrated: true });
+          // Only on a failed read. With a synchronous storage that can happen inside `create()`,
+          // before `useAuthStore` is assigned, so the write waits a tick instead of throwing at launch.
+          setTimeout(() => useAuthStore.setState({ hasHydrated: true }), 0);
         }
       },
     }

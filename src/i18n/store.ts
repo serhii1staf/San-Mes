@@ -1,7 +1,9 @@
 import { useCallback } from 'react';
 import { create } from 'zustand';
-import { persist, createJSONStorage, StateStorage } from 'zustand/middleware';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { persist, createJSONStorage } from 'zustand/middleware';
+// Hydrated from MMKV inside `create()`, before the first render: an English user no longer sees the
+// Russian defaults for the first frames, and nothing re-renders when the locale arrives.
+import { syncPersistStorage } from '../store/syncPersistStorage';
 
 import ru from './locales/ru';
 import en from './locales/en';
@@ -12,12 +14,6 @@ export type Locale = 'ru' | 'en';
 // adding a key in `ru.ts` without an `en.ts` counterpart falls back to the
 // key itself or the fallback string passed to t().
 const dictionaries: Record<Locale, Record<string, string>> = { ru, en };
-
-const i18nStorage: StateStorage = {
-  setItem: async (name: string, value: string) => { await AsyncStorage.setItem(name, value); },
-  getItem: async (name: string) => { return await AsyncStorage.getItem(name); },
-  removeItem: async (name: string) => { await AsyncStorage.removeItem(name); },
-};
 
 interface I18nState {
   locale: Locale;
@@ -32,7 +28,7 @@ export const useI18nStore = create<I18nState>()(
     }),
     {
       name: 'i18n',
-      storage: createJSONStorage(() => i18nStorage),
+      storage: createJSONStorage(() => syncPersistStorage),
     }
   )
 );
