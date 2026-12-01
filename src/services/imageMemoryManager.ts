@@ -30,40 +30,35 @@
 // it. We wait a few seconds so a quick app-switch-and-return doesn't pay a
 // re-decode.
 //
-// PROACTIVE CEILING (NEW)
-// Reacting to OS warnings is necessary but not sufficient: a marathon
-// media-heavy session can grow the decoded-bitmap cache faster than warnings
-// arrive, and the heat/jetsam damage is already done by the time iOS/Android
-// asks us to trim. So we ALSO put an explicit ceiling on the in-memory cache.
-//   • If this expo-image version exposes a programmatic memory-cache-limit API
-//     (feature-detected at runtime — the method name has varied across SDKs),
-//     we set a single generous cap (96 MB). expo-image then evicts least-
-//     recently-used bitmaps itself; an evicted image simply re-decodes from the
-//     on-disk cache when next shown (no network reload). This is the ideal:
-//     bounded memory with zero reload thrash for the working set.
-//   • If NO such API exists (e.g. expo-image 3.x only ships clear*Cache), we
-//     fall back to a periodic SUSTAINED-SESSION trim while foregrounded: once
-//     every couple of minutes of continuous use we shed the bitmap cache. The
-//     interval is deliberately long so the actively-scrolled working set stays
-//     warm and the only cost is an occasional fast re-decode from disk — never
-//     a network reload. Combined with the existing low-memory + background
-//     sheds, this keeps a long session bounded so the device doesn't heat up.
+// PROACTIVE CEILING
+// If this expo-image version exposes a programmatic memory-cache-limit API
+// (feature-detected at runtime — the method name has varied across SDKs), we
+// set a single generous cap (96 MB). expo-image 3.x has none, and needs none:
+// both of its native caches are already bounded LRUs (see "NO TIMED TRIM").
 //
 // Everything here is best-effort and fully guarded — a failure to clear the
 // cache or to apply the cap must never take the app down, and must never break
 // image loading. Disk cache, downloads, and the proxy are all untouched.
 
-import { AppState, Platform, type AppStateStatus, type NativeEventSubscription } from 'react-native';
+import { AppState, type AppStateStatus, type NativeEventSubscription } from 'react-native';
 import { Image } from 'expo-image';
 
-// ── THE TIMED TRIM IS ANDROID-ONLY ──────────────────────────────────────────
+// ── NO TIMED TRIM ───────────────────────────────────────────────────────────
 //
-// expo-image 3.x has no cache-limit API, so the fallback below wiped the whole decoded-bitmap
-// cache every 2 minutes. On iOS that was a periodic stutter on every screen: avatars, banners,
-// photos and GIF frames all decoded and uploaded again at once, and recycled cells flashed. iOS's
-// image cache (SDWebImage) already evicts under memory pressure, and the memoryWarning and
-// background handlers here still run there, so the timer bought iOS nothing.
-const TIMED_TRIM = Platform.OS === 'android';
+// There used to be a fallback here that wiped the whole decoded-bitmap cache every 2 minutes of
+// foreground use, on the theory that the cache grows without bound. It does not, on either
+// platform, and the wipe is what made images "reload": after each one, every avatar, banner, photo
+// and GIF that a recycled cell or a newly opened screen asked for decoded again from disk, and
+// showed its placeholder first.
+//
+//   • iOS: SDWebImage's memory cache evicts under memory pressure on its own. The timer was
+//     already off there for that reason.
+//   • Android: expo-image builds Glide with its defaults (ExpoImageAppGlideModule only sets the log
+//     level), so the memory cache is an LRU sized by Glide's MemorySizeCalculator, a couple of
+//     screens of bitmaps capped by the app's memory class. Glide also registers itself for
+//     onTrimMemory and empties or halves that cache when the OS asks.
+//
+// The memoryWarning and background handlers below stay: they cost nothing while the app is in use.
 
 // Coalesce bursts: the OS can fire `memoryWarning` several times in quick
 // succession (one per trim level). Clearing more than once per window is
@@ -81,17 +76,9 @@ const BACKGROUND_CLEAR_DELAY_MS = 8000;
 // comfortably covers a screenful-plus of photos/GIFs while leaving headroom.
 const MEMORY_CACHE_LIMIT_BYTES = 96 * 1024 * 1024;
 
-// Fallback only (used when no programmatic cap API is available): how often,
-// during a sustained FOREGROUND session, we shed the bitmap cache to keep a
-// marathon media session bounded. Deliberately long so the actively-scrolled
-// working set stays warm — the only cost on a trim is a fast re-decode of
-// off-screen images from the on-disk cache, never a network reload.
-const SUSTAINED_TRIM_INTERVAL_MS = 120000;
-
 let installed = false;
 let lastClearAt = 0;
 let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
-let sustainedTrimTimer: ReturnType<typeof setInterval> | null = null;
 
 function clearImageMemory(reason: string): void {
   const now = Date.now();
@@ -119,26 +106,6 @@ function clearBackgroundTimer(): void {
   }
 }
 
-function clearSustainedTrimTimer(): void {
-  if (sustainedTrimTimer != null) {
-    clearInterval(sustainedTrimTimer);
-    sustainedTrimTimer = null;
-  }
-}
-
-function startSustainedTrimTimer(): void {
-  // Idempotent — never stack intervals across foreground transitions.
-  clearSustainedTrimTimer();
-  try {
-    sustainedTrimTimer = setInterval(() => clearImageMemory('sustained'), SUSTAINED_TRIM_INTERVAL_MS);
-    // Don't let this keep a (hypothetical) event loop alive; harmless no-op on
-    // RN where `unref` is absent.
-    (sustainedTrimTimer as unknown as { unref?: () => void })?.unref?.();
-  } catch {
-    sustainedTrimTimer = null;
-  }
-}
-
 /**
  * Best-effort attempt to set an explicit in-memory bitmap-cache ceiling so a
  * long media-heavy session can't grow expo-image's decoded-bitmap cache
@@ -146,8 +113,7 @@ function startSustainedTrimTimer(): void {
  * versions, so we feature-detect a few known spellings at runtime instead of
  * importing a (possibly non-existent) symbol — keeping the build safe.
  *
- * Returns `true` if a cap API was found AND invoked without throwing, so the
- * caller can decide whether the periodic-trim fallback is still needed.
+ * Returns `true` if a cap API was found AND invoked without throwing.
  * Never throws; a missing/odd API simply yields `false` (graceful no-op).
  */
 function tryApplyMemoryCacheLimit(): boolean {
@@ -191,11 +157,8 @@ export function installImageMemoryManager(): () => void {
 
   const subs: NativeEventSubscription[] = [];
 
-  // 0) Proactive CEILING. Try to set an explicit in-memory bitmap-cache cap so
-  //    the decoded-bitmap cache can't grow unbounded during a long media-heavy
-  //    session. If the API exists, expo-image handles LRU eviction itself and
-  //    we don't need the periodic-trim fallback. Fully feature-detected.
-  const capApplied = tryApplyMemoryCacheLimit();
+  // 0) Proactive CEILING, where expo-image offers one. Fully feature-detected.
+  tryApplyMemoryCacheLimit();
 
   // 1) Real OS low-memory signal — the precise OOM-prevention hook.
   try {
@@ -205,23 +168,17 @@ export function installImageMemoryManager(): () => void {
   }
 
   // 2) Proactive shed while backgrounded (after a grace delay so a quick
-    //    app-switch-and-return keeps the visible images warm). When foregrounded
-    //    again, (re)arm the sustained-session trim fallback if it's in use.
+  //    app-switch-and-return keeps the visible images warm).
   try {
     subs.push(
       AppState.addEventListener('change', (next: AppStateStatus) => {
         if (next === 'background') {
           clearBackgroundTimer();
           backgroundTimer = setTimeout(() => clearImageMemory('background'), BACKGROUND_CLEAR_DELAY_MS);
-          // No point trimming on a timer while backgrounded — the background
-          // shed above covers it, and the OS may freeze our timers anyway.
-          if (!capApplied) clearSustainedTrimTimer();
         } else {
           // Returned to foreground (or inactive) before the timer fired — keep
           // the cache so the user's current screen doesn't re-decode.
           clearBackgroundTimer();
-          // Resume the sustained-session trim for the active foreground session.
-          if (!capApplied && TIMED_TRIM && next === 'active') startSustainedTrimTimer();
         }
       }),
     );
@@ -229,15 +186,8 @@ export function installImageMemoryManager(): () => void {
     // ignore
   }
 
-  // 3) FALLBACK (only when no programmatic cap API was available): periodically
-  //    shed the bitmap cache during a sustained foreground session so a marathon
-  //    scroll can't grow native memory without bound. Long interval => the
-  //    working set stays warm; a trim only costs a fast re-decode from disk.
-  if (!capApplied && TIMED_TRIM) startSustainedTrimTimer();
-
   return () => {
     clearBackgroundTimer();
-    clearSustainedTrimTimer();
     for (const s of subs) { try { s.remove(); } catch {} }
     installed = false;
   };

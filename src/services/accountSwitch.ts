@@ -32,6 +32,9 @@ import { useFeedStore } from '../store/feedStore';
 import { useChatStore } from '../store/chatStore';
 import { useBlockedUsersStore } from '../store/blockedUsersStore';
 import { useChatUnread } from '../store/chatUnreadStore';
+import { useConversationPreviewStore } from '../store/conversationPreviewStore';
+import { usePinnedMessagesStore } from '../store/pinnedMessagesStore';
+import { useCustomGifs } from '../store/customGifsStore';
 import { syncMiniAppsAccount } from '../store/miniAppsStore';
 import { disconnectRealtime } from './realtime/ably';
 
@@ -64,6 +67,14 @@ export function switchAccount(accountId: string | null | undefined): void {
   //     frame) which could surface as a flash of "hidden" placeholders
   //     over the new account's content.
   try { useBlockedUsersStore.getState().reset(); } catch {}
+
+  // 2c) Small per-account maps that stay in memory for the whole session: the chat-list previews, the
+  //     pinned messages and the user's own GIFs. Each is read again from the new namespace here, so the
+  //     next paint shows the new account's and the next write lands in its namespace. Small synchronous
+  //     reads. (Their mutators also re-read on their own when the namespace has moved.)
+  try { useConversationPreviewStore.getState().rehydrate(); } catch {}
+  try { usePinnedMessagesStore.getState().rehydrate(); } catch {}
+  try { useCustomGifs.getState().hydrate(); } catch {}
 
   // 3) Defer the heavy work past the next interaction frame so the
   //    caller's splash cover can paint first. entityStore.hydrate()

@@ -746,12 +746,12 @@ function RootLayout() {
         .catch(() => {});
       // Proactively cap expo-image's unbounded on-disk cache so a long-running
       // image-heavy session can't grow it into storage-exhaustion / crash
-      // territory. Dynamically imported + fully guarded so it never blocks
-      // startup and degrades gracefully on an older binary. Internally
-      // throttled to once per session and best-effort (clears only when over
-      // the cap; images re-download cheaply via the CDN proxy).
+      // territory. Only scheduled here: measuring walks the cache directories
+      // synchronously, so it runs on the first trip to the background, at most
+      // once a day (see imageDiskCacheGuard.ts). Clears only when over the cap;
+      // images re-download cheaply via the CDN proxy.
       import('../src/services/imageDiskCacheGuard')
-        .then(({ enforceImageDiskCacheCap }) => enforceImageDiskCacheCap())
+        .then(({ scheduleImageDiskCacheCap }) => scheduleImageDiskCacheCap())
         .catch(() => {});
       // (The boot-time `syncFollows` was removed with followers: nothing reads
       // the follow graph any more, so it was a request per launch for nothing.)
@@ -871,9 +871,16 @@ function RootLayout() {
       ])
         .then(([{ useI18nStore }, { formatMessageTime }, { prewarmShortAgo }, { prewarmDaySeparators }]) => {
           const locale = useI18nStore.getState().locale;
-          formatMessageTime(new Date().toISOString());
-          prewarmShortAgo(locale);
-          prewarmDaySeparators(locale);
+          // One formatter per turn, as the note above intends. They used to run back to back in this
+          // callback: one ~800 ms task on the Android emulator, most of it the `shortAgo` formatter.
+          const steps = [
+            () => formatMessageTime(new Date().toISOString()),
+            () => prewarmShortAgo(locale),
+            () => prewarmDaySeparators(locale),
+          ];
+          steps.forEach((step, i) => {
+            prewarmTimers.push(setTimeout(() => { try { step(); } catch {} }, i * 300));
+          });
         })
         .catch(() => {});
     }, 2500));

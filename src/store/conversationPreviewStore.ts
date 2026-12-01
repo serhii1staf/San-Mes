@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { kvGetJSONSync, kvSetJSON } from '../services/kvStore';
+import { getCacheAccount } from '../services/cacheAccount';
 
 /**
  * conversationPreviewStore — the "last activity" line under each chat-list row, and
@@ -61,12 +62,22 @@ interface PreviewState {
   bump: (conversationId: string, preview: ConversationPreview) => void;
   /** Drop a conversation's preview (used when a chat is deleted). */
   clear: (conversationId: string) => void;
+  /** Re-read the map for the active account. Called by `switchAccount` right after the namespace moves. */
+  rehydrate: () => void;
 }
 
 /** Stable empty map so selectors never hand out a fresh object reference. */
 const EMPTY_PREVIEWS: PreviewMap = {};
 
+/**
+ * The account whose namespace `previews` was read from. The map is per account (kvStore namespaces the
+ * key), so after an account switch the one in memory belongs to the previous account: shown under the
+ * new one, and written into its namespace by the next bump. Every mutator re-reads first when the
+ * pointer has moved, the same guard `chatUnreadStore` uses.
+ */
+let loadedFor: string | null = null;
 function loadPreviews(): PreviewMap {
+  loadedFor = getCacheAccount();
   const raw = kvGetJSONSync<unknown>(STORAGE_KEY, {});
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: PreviewMap = {};
@@ -95,6 +106,8 @@ function schedulePersist(getMap: () => PreviewMap): void {
   flushScheduled = true;
   Promise.resolve().then(() => {
     flushScheduled = false;
+    // The account moved between the bump and this flush: the map is not this namespace's.
+    if (getCacheAccount() !== loadedFor) return;
     try {
       kvSetJSON(STORAGE_KEY, getMap());
     } catch {
@@ -104,29 +117,40 @@ function schedulePersist(getMap: () => PreviewMap): void {
   });
 }
 
-export const useConversationPreviewStore = create<PreviewState>()((set, get) => ({
-  previews: loadPreviews(),
+export const useConversationPreviewStore = create<PreviewState>()((set, get) => {
+  const ensureAccount = (): void => {
+    if (getCacheAccount() !== loadedFor) set({ previews: loadPreviews() });
+  };
+  return {
+    previews: loadPreviews(),
 
-  bump: (conversationId, preview) =>
-    set((state) => {
-      if (!conversationId || !preview?.at) return state;
-      const current = state.previews[conversationId];
-      // Not newer → no-op, and return the SAME state object so nothing re-renders.
-      if (current && current.at >= preview.at) return state;
-      const previews = { ...state.previews, [conversationId]: preview };
-      schedulePersist(() => get().previews);
-      return { previews };
-    }),
+    bump: (conversationId, preview) => {
+      ensureAccount();
+      set((state) => {
+        if (!conversationId || !preview?.at) return state;
+        const current = state.previews[conversationId];
+        // Not newer → no-op, and return the SAME state object so nothing re-renders.
+        if (current && current.at >= preview.at) return state;
+        const previews = { ...state.previews, [conversationId]: preview };
+        schedulePersist(() => get().previews);
+        return { previews };
+      });
+    },
 
-  clear: (conversationId) =>
-    set((state) => {
-      if (!conversationId || state.previews[conversationId] === undefined) return state;
-      const previews = { ...state.previews };
-      delete previews[conversationId];
-      schedulePersist(() => get().previews);
-      return { previews };
-    }),
-}));
+    clear: (conversationId) => {
+      ensureAccount();
+      set((state) => {
+        if (!conversationId || state.previews[conversationId] === undefined) return state;
+        const previews = { ...state.previews };
+        delete previews[conversationId];
+        schedulePersist(() => get().previews);
+        return { previews };
+      });
+    },
+
+    rehydrate: () => set({ previews: loadPreviews() }),
+  };
+});
 
 /**
  * Record the newest message of a transcript as the conversation's preview.
