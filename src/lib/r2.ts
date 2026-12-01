@@ -78,6 +78,184 @@ export function isR2PublicConfigured(): boolean {
   return true;
 }
 
+// ── THE FILE GOES UP FROM DISK, NOT THROUGH JS ────────────────────────────────
+//
+// The fetch path below moves the whole file through the JS thread twice: React
+// Native reads `file://` into a blob and base64-decodes it to make the buffer,
+// then base64-encodes the buffer again for its networking module. A 1-4 MB photo
+// held the JS thread for hundreds of ms to seconds, so nothing answered while a
+// banner, avatar, chat or post photo uploaded. The legacy expo-file-system upload
+// task sends the file natively: same URL, method, headers and raw bytes.
+//
+// This ships over the air, so the module is loaded guarded (as expo-screen-capture
+// is in src/hooks/useScreenCaptureGuard.ts). Without it, or for a URI it cannot
+// read (`content://`, `ph://`), the upload takes the fetch path as before.
+
+/**
+ * The part of `expo-file-system/legacy` used here. Typed locally, not imported: that entry
+ * resolves to the package's TypeScript source, which tsc would then check as ours.
+ */
+interface NativeUploadTask {
+  uploadAsync(): Promise<{ status: number; body?: string | null } | null | undefined>;
+  cancelAsync(): Promise<void>;
+}
+
+interface LegacyFileSystem {
+  getInfoAsync(uri: string): Promise<{ exists: boolean; isDirectory?: boolean; size?: number }>;
+  createUploadTask(
+    url: string,
+    fileUri: string,
+    options: { httpMethod: 'POST'; uploadType: number; sessionType: number; headers: Record<string, string> },
+  ): NativeUploadTask;
+  FileSystemUploadType: { BINARY_CONTENT: number };
+  FileSystemSessionType: { FOREGROUND: number };
+}
+
+let legacyFileSystem: LegacyFileSystem | null | undefined;
+
+function loadLegacyFileSystem(): LegacyFileSystem | null {
+  if (legacyFileSystem !== undefined) return legacyFileSystem;
+  legacyFileSystem = null;
+  try {
+    // The package swaps in an empty shim when the native module is missing, so the
+    // check is on the native module itself.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { requireOptionalNativeModule } = require('expo-modules-core');
+    const native = requireOptionalNativeModule('ExponentFileSystem');
+    if (
+      typeof native?.getInfoAsync !== 'function' ||
+      typeof native?.uploadTaskStartAsync !== 'function' ||
+      typeof native?.networkTaskCancelAsync !== 'function'
+    ) {
+      return null;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = require('expo-file-system/legacy');
+    if (
+      typeof fs?.getInfoAsync === 'function' &&
+      typeof fs?.createUploadTask === 'function' &&
+      fs?.FileSystemUploadType &&
+      fs?.FileSystemSessionType
+    ) {
+      legacyFileSystem = fs as LegacyFileSystem;
+    }
+  } catch {
+    legacyFileSystem = null;
+  }
+  return legacyFileSystem;
+}
+
+type DiskOutcome =
+  | { kind: 'response'; status: number; body: string | null }
+  | { kind: 'timeout' }
+  | { kind: 'network' };
+
+/**
+ * `uploadToR2` without the bytes entering JS. `null` when it cannot be done here, before
+ * anything is sent (no native module, not a `file://` URI, no such file): the caller then
+ * takes the fetch path. Every other outcome maps to the same result the fetch path gives.
+ */
+async function uploadFromDisk(localUri: string, url: string, contentType: string): Promise<UploadResult | null> {
+  if (!/^file:\/\//i.test(localUri)) return null;
+  const fs = loadLegacyFileSystem();
+  if (!fs) return null;
+
+  // The empty-file check, from the size on disk instead of the bytes.
+  let size: number;
+  try {
+    const info = await fs.getInfoAsync(localUri);
+    if (!info?.exists || info.isDirectory || typeof info.size !== 'number') return null;
+    size = info.size;
+  } catch {
+    return null;
+  }
+  if (size === 0) {
+    return { url: null, error: 'empty file' };
+  }
+
+  // As on the fetch path: lazily, and read at call time.
+  const { getAuthToken } = await import('../services/authClient');
+  const token = getAuthToken();
+  if (!token) {
+    return { url: null, error: 'not signed in', reason: 'not_signed_in' };
+  }
+
+  let task: NativeUploadTask;
+  try {
+    task = fs.createUploadTask(url, localUri, {
+      httpMethod: 'POST',
+      uploadType: fs.FileSystemUploadType.BINARY_CONTENT,
+      // iOS: a background session never fails on a dead connection, it waits, so being
+      // offline would surface only as the timeout. Android has one kind of session.
+      sessionType: fs.FileSystemSessionType.FOREGROUND,
+      headers: { 'Content-Type': contentType, Authorization: `Bearer ${token}` },
+    });
+    if (typeof task?.uploadAsync !== 'function' || typeof task?.cancelAsync !== 'function') return null;
+  } catch {
+    return null;
+  }
+
+  const cancel = () => {
+    try {
+      task.cancelAsync().catch(() => {});
+    } catch {}
+  };
+  const outcome = await new Promise<DiskOutcome>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const settle = (o: DiskOutcome) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      resolve(o);
+    };
+    // The fetch path's timeout. Settled here, not when the native side confirms the cancel,
+    // so it holds even if the cancel never reports back.
+    timer = setTimeout(() => {
+      cancel();
+      settle({ kind: 'timeout' });
+    }, UPLOAD_TIMEOUT_MS);
+    task.uploadAsync().then(
+      // `null` is a cancelled task. Only the timer cancels, and it settles first, so here the
+      // request was dropped without a response.
+      (res) => settle(res ? { kind: 'response', status: res.status, body: res.body ?? null } : { kind: 'network' }),
+      () => {
+        // A transport failure. The rejection leaves the module's progress listener
+        // registered, and the cancel removes it.
+        cancel();
+        settle({ kind: 'network' });
+      },
+    );
+  });
+
+  if (outcome.kind === 'timeout') {
+    return {
+      url: null,
+      error: 'upload timed out',
+      reason: classifyUploadFailure({ status: null, transportError: 'abort', token }),
+    };
+  }
+  if (outcome.kind === 'network') {
+    return {
+      url: null,
+      error: 'network error',
+      reason: classifyUploadFailure({ status: null, transportError: 'network', token }),
+    };
+  }
+  const ok = outcome.status >= 200 && outcome.status < 300;
+  if (!ok) {
+    // The status only, never the body (see the fetch path).
+    const reason = classifyUploadFailure({ status: outcome.status, token });
+    return { url: null, error: `upload failed (${outcome.status})`, reason };
+  }
+  // Like `res.json()`: a body that is not JSON throws into the caller's catch.
+  const data = JSON.parse(outcome.body ?? '') as { url?: string } | null;
+  if (!data?.url) {
+    return { url: null, error: 'malformed response', reason: 'server_error' };
+  }
+  return { url: data.url, error: null };
+}
+
 /**
  * Upload a local file URI to R2 by streaming its bytes through our Vercel
  * function. The server picks the final object key and returns the public URL.
@@ -96,6 +274,12 @@ export async function uploadToR2(
     // (chat/<file>.jpg, etc.) keep landing in the right folder.
     const firstSegment = legacyKey.split('/')[0]?.toLowerCase() || '';
     const prefix: UploadPrefix = PREFIX_BY_KEY[firstSegment] || 'posts';
+    // One URL for both paths below, so the native upload cannot drift from the fetch one.
+    const url = `${UPLOAD_ENDPOINT}?prefix=${prefix}&ext=${ext}&type=${encodeURIComponent(contentType)}`;
+
+    // From disk when this binary can; `null` means the fetch path below.
+    const fromDisk = await uploadFromDisk(localUri, url, contentType);
+    if (fromDisk) return fromDisk;
 
     // Read the local file as bytes. fetch() on file:// works in RN.
     const fileRes = await fetch(localUri);
@@ -128,7 +312,6 @@ export async function uploadToR2(
     // possibly-slow uplink, so the budget has to cover a genuinely slow success.
     const controller = new AbortController();
     const abortTimer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
-    const url = `${UPLOAD_ENDPOINT}?prefix=${prefix}&ext=${ext}&type=${encodeURIComponent(contentType)}`;
     let res: Response;
     try {
       res = await fetch(url, {

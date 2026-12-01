@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { View, ScrollView, Pressable, StyleSheet, Text as RNText, Dimensions, Platform } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { router, Stack } from 'expo-router';
+import { router, Stack, useNavigation } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { BlurView } from '../../src/components/ui/AppBlurView';
@@ -51,6 +51,8 @@ export default function EditProfileScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const t = useT();
+  // For `isFocused()` when a save ends: see the end of `handleSave`.
+  const navigation = useNavigation();
   const user = useAuthStore((s) => s.user);
   const updateProfile = useAuthStore((s) => s.updateProfile);
   // Native iOS-26 liquid glass for the floating header pills (close / title /
@@ -319,7 +321,9 @@ export default function EditProfileScreen() {
     } else {
       showToast(t('toast.saved'), 'check-circle');
     }
-    router.back();
+    // Back only from this screen. Someone who left while it saved (the back pill, Android's back
+    // button) is already on the screen below, and a second back would close that one too.
+    if (navigation.isFocused()) router.back();
   };
 
   const handleAddLink = () => {
@@ -625,8 +629,10 @@ export default function EditProfileScreen() {
 
       {/* No swipe back while the position editor is up: this screen swipes back from anywhere
           (`fullScreenGestureEnabled`), and a quick sideways drag as the editor fades in or out started
-          a pop of the very screen that was presenting it. */}
-      <Stack.Screen options={{ gestureEnabled: !showBannerEditor }} />
+          a pop of the very screen that was presenting it.
+          Nor while saving: the save ends with a back of its own, and one that arrived while a swipe
+          was under way froze the app (reported: "Готово", then moving the screen while it loads). */}
+      <Stack.Screen options={{ gestureEnabled: !showBannerEditor && !isSaving }} />
       {/* Banner position editor: drag and pinch the picked image in a centred frame. */}
       <BannerPositionEditor
         visible={showBannerEditor}
