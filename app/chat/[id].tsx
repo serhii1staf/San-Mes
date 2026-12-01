@@ -48,7 +48,7 @@ import { usePinnedMessagesStore, selectPinnedIds, resolvePinned } from '../../sr
 import { openShareSheet } from '../../src/store/shareSheetStore';
 import { useChatSettingsStore, GLOBAL_CHAT_SETTINGS_KEY, DEFAULT_CHAT_SETTINGS } from '../../src/store/chatSettingsStore';
 import { readableTextOn, withOpacity } from '../../src/constants/bubbleColors';
-import { useMessageGestures, useReplyIconStyle } from '../../src/hooks/useMessageGestures';
+import { useMessageGestures, useReplyIconStyle, type MessageGestureParams } from '../../src/hooks/useMessageGestures';
 import { useChatKeyboardMode } from '../../src/hooks/useChatKeyboardMode';
 import { setRevealScrollPaused } from '../../src/hooks/useStaggeredReveal';
 import { browserBandHeightSV, getBrowserBandHeightNow } from '../../src/lib/browserBandShared';
@@ -1266,6 +1266,138 @@ const SwipeReplyIcon = React.memo(function SwipeReplyIcon({ translateX, accent }
   );
 });
 
+/** What `MessageBubble` hands either frame: the bubble, and the time column beside it. */
+type BubbleFrameProps = { isOwn: boolean; body: React.ReactNode; meta: React.ReactNode };
+
+/**
+ * A bubble's row while the chat's push animation runs; see "NO INTERACTIVE LAYERS UNTIL THE PUSH
+ * ENDS" in `MessageBubble`. The nesting and styles of `InteractiveBubbleFrame`, in plain views: all
+ * four are layout-only, so Fabric flattens them and none becomes a native view. Keep the two frames
+ * in step, or the switch from one to the other moves the row.
+ */
+function RestingBubbleFrame({ isOwn, body, meta }: BubbleFrameProps) {
+  return (
+    <View style={bubbleStyles.row}>
+      <View style={bubbleStyles.gestureRow}>
+        <View style={isOwn ? bubbleStyles.metaRowOwn : bubbleStyles.metaRowPeer}>
+          <View style={bubbleStyles.bubbleBox}>{body}</View>
+          {meta}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+/** A bubble's row once the chat can be touched: swipe-to-reply, the hold menu and its lift. */
+function InteractiveBubbleFrame({ isOwn, body, meta, enterKey, accent, ...gestureParams }: BubbleFrameProps & MessageGestureParams<ChatMessage> & { enterKey: string; accent: string }) {
+  // Swipe-to-reply + press-drag-select gestures are wired by useMessageGestures (extracted for
+  // maintainability + testing). The reply-jump glow used to be in there too and is now
+  // `ReplyJumpGlow`, mounted in the body only while `highlighted` — see that file for why.
+  const { bubbleRef, composedGesture, bubbleAnimStyle: swipeTranslateStyle, translateX: swipeTranslateX, replyIconArmed, liftStyle } = useMessageGestures(gestureParams);
+  const bubbleBoxStyle = React.useMemo(() => [bubbleStyles.bubbleBox, liftStyle], [liftStyle]);
+
+  // The swipe transform composed onto the meta ROW's own style — see the long note at the JSX site
+  // for why it belongs there and not on the bubble.
+  //
+  // Memoised rather than written inline as `[frozenStyle, swipeTranslateStyle]`. An inline array is a
+  // fresh identity per render PER ROW, which is exactly the allocation the note on
+  // `metaRowOwn`/`metaRowPeer` says those two frozen variants exist to avoid; handing it back here
+  // would undo that. Both inputs are stable — the styles are frozen module constants and
+  // `useAnimatedStyle` returns one stable object per hook instance — so this recomputes only when the
+  // row changes side.
+  const rowSwipeStyle = React.useMemo(
+    () => [isOwn ? bubbleStyles.metaRowOwn : bubbleStyles.metaRowPeer, swipeTranslateStyle],
+    [isOwn, swipeTranslateStyle],
+  );
+
+  return (
+    <View style={bubbleStyles.row}>
+      {/* ── NOT MOUNTED UNTIL A SWIPE ARMS IT ────────────────────────────────
+          Three native views — the animated wrapper, the tinted circle, the glyph — plus a
+          UI-thread style mapper, on every row, held invisible by an opacity ramp that reads 0
+          at rest. Only ever seen mid-swipe. At `maxItemsInRecyclePool={24}` that was 72 views
+          and 24 mappers allocated on the chat-open commit, i.e. the 257-383 ms one.
+
+          The note that used to sit here argued the icon "costs ~nothing to mount" relative to a
+          `UIVisualEffectView`. True, and the wrong comparison: cheaper than the most expensive
+          native view in the app is not the same as free, and this is multiplied by every row.
+
+          Third application of an argument already made and measured twice in this codebase —
+          `ReplyJumpGlow` in the body, and `buttonArmed` in `SwipeablePostCard`. See
+          `replyIconArmed` in `useMessageGestures` for why arming on `onStart` is early enough. */}
+      {replyIconArmed ? <SwipeReplyIcon translateX={swipeTranslateX} accent={accent} /> : null}
+
+      {/* ── THE GESTURE TARGET IS THE ROW, NOT THE BUBBLE ─────────────────────────
+          Reported as: a peer sends a message of a few characters and it is very hard to
+          swipe it to reply.
+
+          The GestureDetector used to wrap the bubble itself, and the bubble is sized to its
+          content (`alignSelf` + `maxWidth: 78%`). So for "ok" the grabbable area was about
+          forty points wide, sitting at one edge of the screen — the gesture worked exactly
+          as designed and was simply almost impossible to hit.
+
+          Wrapping the full-width row instead makes the whole line swipeable regardless of
+          how short the message is, which is what every messenger does. What MOVES is still
+          only the bubble: `bubbleAnimStyle` stays on the inner view, so the visual is
+          unchanged. The pan already yields to vertical motion (`failOffsetY([-10, 10])`), so
+          a wider target cannot start competing with list scrolling, and the long-press still
+          measures the bubble's own rect through `bubbleRef` for the delete burst. */}
+      <GestureDetector gesture={composedGesture}>
+        <View style={bubbleStyles.gestureRow} collapsable={false}>
+        {/* ── META OUTSIDE THE BUBBLE ────────────────────────────────────────────
+            Asked for repeatedly: the time and the full-screen button should sit BESIDE the
+            bubble, not in it — on the far side from the sender, so an own message has them on
+            its left and a received one on its right, Telegram-style.
+
+            Why this is the right shape and not just a move: inside the bubble, the metadata row
+            set a FLOOR on bubble width. "ok" still had to be wide enough for a timestamp plus a
+            button plus padding, so short messages looked padded out and the transcript lost its
+            rhythm. Outside, the bubble shrink-wraps its text and short messages finally read as
+            short.
+
+            LAYOUT: this is a flex row whose direction flips with `isOwn`, so the bubble is
+            always adjacent to the screen edge on the sender's side and the meta column sits
+            inboard of it. `flexShrink: 0` on the meta keeps it from being squeezed to nothing by
+            a long message, and the bubble's `maxWidth` drops from 78% to 70% to pay for the
+            space the column now occupies — without that, a long message would push the meta off
+            screen, which is exactly the failure mode this layout invites.
+
+            `alignItems: flex-end` puts the meta level with the BOTTOM of the bubble, which is
+            where a timestamp belongs on a multi-line message. */}
+        {/* ── THE SWIPE MOVES THE ROW, NOT JUST THE BUBBLE ──────────────────────
+            Reported as: swiping a message left or right slides the bubble, but the timestamp and
+            the full-screen button stay where they are.
+
+            They did, and it was deliberate. The note above says so in as many words — "What MOVES
+            is still only the bubble: `bubbleAnimStyle` stays on the inner view, so the visual is
+            unchanged" — written when the gesture TARGET was widened from the bubble to the row.
+            Keeping the movement on the bubble preserved the old visual exactly, which was the goal
+            at the time; what it also did was tear the row in half during every swipe, because the
+            meta column is a SIBLING of the animated view rather than a child of it.
+
+            `bubbleAnimStyle` is only `transform: [{ translateX }]`, so there is nothing
+            bubble-specific about it and nothing to reinterpret by moving it one level up.
+
+            The comments screen already does it this way: `useCommentGestures` in the same hook file
+            returns its animated style named `rowAnimStyle` and applies it to the whole row. The chat
+            was the one surface that disagreed.
+
+            It stays on the META ROW rather than on `gestureRow` above deliberately. `gestureRow` is
+            the full-width hit area and the reply icon is positioned against it, so both must stay
+            still: the icon is what the swipe reveals, and a reveal target that travels with the
+            thing revealing it would never appear to move. */}
+        <Reanimated.View key={enterKey} style={rowSwipeStyle} entering={enterKey === 'still' ? undefined : BUBBLE_ENTER}>
+        <Reanimated.View ref={bubbleRef} style={bubbleBoxStyle}>
+        {body}
+        </Reanimated.View>
+        {meta}
+        </Reanimated.View>
+        </View>
+      </GestureDetector>
+    </View>
+  );
+}
+
 function MessageBubble({ message, isOwn, fontSize, bubbleRadius, fontFamily, linkEmoji, bubbleColors, bubbleOpacity, bubbleTextColor, inColors, inOpacity, inTextColor, highlighted, isVisible, imagesReady, onReply, onReplyJump, onLongPress, onMeasured, onSwipeActive, onImagePress, dragActive, dragFingerY, hoveredAction, actionZones, heldId, hiddenId, onFireDragAction }: { message: ChatMessage; isOwn: boolean; fontSize: number; bubbleRadius: number; fontFamily: string; linkEmoji?: string; bubbleColors: string[]; bubbleOpacity: number; bubbleTextColor: string; inColors: string[]; inOpacity: number; inTextColor: string; highlighted?: boolean; isVisible?: boolean; imagesReady?: boolean; onReply: (m: ChatMessage) => void; onReplyJump?: (messageId?: string) => void; onLongPress: (m: ChatMessage, bubble?: unknown) => void; onMeasured?: (id: string, x: number, y: number, w: number, h: number) => void; onSwipeActive: (active: boolean) => void; onImagePress: (images: string[], index: number, message: ChatMessage) => void; dragActive: SharedValue<boolean>; dragFingerY: SharedValue<number>; hoveredAction: SharedValue<string>; actionZones: SharedValue<ActionZone[]>; heldId?: SharedValue<string>; hiddenId?: SharedValue<string>; onFireDragAction: (m: ChatMessage, action: string) => void }) {
   const theme = useTheme();
   const t = useT();
@@ -1345,38 +1477,8 @@ function MessageBubble({ message, isOwn, fontSize, bubbleRadius, fontFamily, lin
   const timeColor = coloredBubble ? sideTextFaint : theme.colors.text.tertiary;
   const fontFamilyStyle = fontFamily === 'mono' ? 'monospace' : fontFamily === 'serif' ? 'serif' : undefined;
 
-  // Swipe-to-reply + press-drag-select gestures are wired by useMessageGestures (extracted for
-  // maintainability + testing). The reply-jump glow used to be in there too and is now
-  // `ReplyJumpGlow`, mounted below only while `highlighted` — see that file for why.
-  const { bubbleRef, composedGesture, bubbleAnimStyle: swipeTranslateStyle, translateX: swipeTranslateX, replyIconArmed, liftStyle } = useMessageGestures({
-    message,
-    onReply,
-    onSwipeActive,
-    onLongPress,
-    onMeasured,
-    onFireDragAction,
-    dragActive,
-    dragFingerY,
-    hoveredAction,
-    actionZones,
-    heldId,
-    hiddenId,
-  });
-  const bubbleBoxStyle = React.useMemo(() => [bubbleStyles.bubbleBox, liftStyle], [liftStyle]);
-
-  // The swipe transform composed onto the meta ROW's own style — see the long note at the JSX site
-  // for why it belongs there and not on the bubble.
-  //
-  // Memoised rather than written inline as `[frozenStyle, swipeTranslateStyle]`. An inline array is a
-  // fresh identity per render PER ROW, which is exactly the allocation the note on
-  // `metaRowOwn`/`metaRowPeer` says those two frozen variants exist to avoid; handing it back here
-  // would undo that. Both inputs are stable — the styles are frozen module constants and
-  // `useAnimatedStyle` returns one stable object per hook instance — so this recomputes only when the
-  // row changes side.
-  const rowSwipeStyle = React.useMemo(
-    () => [isOwn ? bubbleStyles.metaRowOwn : bubbleStyles.metaRowPeer, swipeTranslateStyle],
-    [isOwn, swipeTranslateStyle],
-  );
+  // The gestures, and the two animated wrappers they drive, are `InteractiveBubbleFrame`'s; see the
+  // frame choice at the end of this function.
 
   // A message that arrived while the chat was open gets `BUBBLE_ENTER`. Decided once per message this
   // cell shows (FlashList recycles cells), so re-renders never replay it. The row is keyed by the
@@ -1665,89 +1767,53 @@ function MessageBubble({ message, isOwn, fontSize, bubbleRadius, fontFamily, lin
     [message.text, previewLink],
   );
 
-  return (
-    <View style={bubbleStyles.row}>
-      {/* ── NOT MOUNTED UNTIL A SWIPE ARMS IT ────────────────────────────────
-          Three native views — the animated wrapper, the tinted circle, the glyph — plus a
-          UI-thread style mapper, on every row, held invisible by an opacity ramp that reads 0
-          at rest. Only ever seen mid-swipe. At `maxItemsInRecyclePool={24}` that was 72 views
-          and 24 mappers allocated on the chat-open commit, i.e. the 257-383 ms one.
+  // ── NO INTERACTIVE LAYERS UNTIL THE PUSH ENDS ──────────────────────────────────────────────────
+  //
+  // Reported: opening a chat drops the frame rate, 60 to 48 fps on an iPhone. The bubbles of the open
+  // commit mount during the push animation, and most of what a bubble mounts serves touch, which
+  // nobody can use before the slide ends: the detector's two native gesture handlers and its worklet
+  // event handler, two style mappers, five shared values, and three views Fabric cannot flatten (the
+  // gesture target, and the two `Reanimated.View`s, which always carry `collapsable={false}` and a
+  // `nativeID`).
+  //
+  // So until the push ends, a bubble whose content can be rebuilt without anything visible happening
+  // is drawn by `RestingBubbleFrame`: the same nesting and styles in plain views, which Fabric
+  // flattens. A text bubble is then three native views (fill, text, time) instead of six, with no
+  // gesture handler, mapper or worklet. At the end of the push the row is rebuilt by
+  // `InteractiveBubbleFrame` in one commit: the same styles, so the cell keeps its size and FlashList
+  // does not re-measure, and Fabric swaps the views in one mount transaction, so no frame shows the
+  // row missing.
+  //
+  // Content with its own loading or state would show the rebuild, so it renders interactive at once,
+  // as before: photos, GIFs and stickers, the quote's thumbnail and pixel icon (they would load again,
+  // a GIF restart), a link card (its fetch and thumbnail), the reply-jump glow (its pulse would
+  // restart), spoilers (a revealed one would hide again) and code blocks (their scroll). So does a
+  // message arriving now (its entering animation), and every bubble mounted after the push, because
+  // `useTransitionSettled` remembers the route.
+  //
+  // One way only: a cell that has been interactive stays so, so a hold never loses its detector. A
+  // touch during the push does nothing here, and handlers attached at the switch do not join a touch
+  // that is already down.
+  const settled = useTransitionSettled();
+  const leftRestRef = useRef(false);
+  const resting =
+    !leftRestRef.current &&
+    !settled &&
+    enterKey === 'still' &&
+    !highlighted &&
+    !hasImages &&
+    !previewLink &&
+    !message.replyToImage &&
+    !message.replyPixelIconId &&
+    !(bubbleBodyText.includes('||') || hasCodeBlock(bubbleBodyText));
+  if (!resting) leftRestRef.current = true;
 
-          The note that used to sit here argued the icon "costs ~nothing to mount" relative to a
-          `UIVisualEffectView`. True, and the wrong comparison: cheaper than the most expensive
-          native view in the app is not the same as free, and this is multiplied by every row.
-
-          Third application of an argument already made and measured twice in this codebase —
-          `ReplyJumpGlow` right below, and `buttonArmed` in `SwipeablePostCard`. See
-          `replyIconArmed` in `useMessageGestures` for why arming on `onStart` is early enough. */}
-      {replyIconArmed ? <SwipeReplyIcon translateX={swipeTranslateX} accent={theme.colors.accent.primary} /> : null}
-
-      {/* ── THE GESTURE TARGET IS THE ROW, NOT THE BUBBLE ─────────────────────────
-          Reported as: a peer sends a message of a few characters and it is very hard to
-          swipe it to reply.
-
-          The GestureDetector used to wrap the bubble itself, and the bubble is sized to its
-          content (`alignSelf` + `maxWidth: 78%`). So for "ok" the grabbable area was about
-          forty points wide, sitting at one edge of the screen — the gesture worked exactly
-          as designed and was simply almost impossible to hit.
-
-          Wrapping the full-width row instead makes the whole line swipeable regardless of
-          how short the message is, which is what every messenger does. What MOVES is still
-          only the bubble: `bubbleAnimStyle` stays on the inner view, so the visual is
-          unchanged. The pan already yields to vertical motion (`failOffsetY([-10, 10])`), so
-          a wider target cannot start competing with list scrolling, and the long-press still
-          measures the bubble's own rect through `bubbleRef` for the delete burst. */}
-      <GestureDetector gesture={composedGesture}>
-        <View style={bubbleStyles.gestureRow} collapsable={false}>
-        {/* ── META OUTSIDE THE BUBBLE ────────────────────────────────────────────
-            Asked for repeatedly: the time and the full-screen button should sit BESIDE the
-            bubble, not in it — on the far side from the sender, so an own message has them on
-            its left and a received one on its right, Telegram-style.
-
-            Why this is the right shape and not just a move: inside the bubble, the metadata row
-            set a FLOOR on bubble width. "ok" still had to be wide enough for a timestamp plus a
-            button plus padding, so short messages looked padded out and the transcript lost its
-            rhythm. Outside, the bubble shrink-wraps its text and short messages finally read as
-            short.
-
-            LAYOUT: this is a flex row whose direction flips with `isOwn`, so the bubble is
-            always adjacent to the screen edge on the sender's side and the meta column sits
-            inboard of it. `flexShrink: 0` on the meta keeps it from being squeezed to nothing by
-            a long message, and the bubble's `maxWidth` drops from 78% to 70% to pay for the
-            space the column now occupies — without that, a long message would push the meta off
-            screen, which is exactly the failure mode this layout invites.
-
-            `alignItems: flex-end` puts the meta level with the BOTTOM of the bubble, which is
-            where a timestamp belongs on a multi-line message. */}
-        {/* ── THE SWIPE MOVES THE ROW, NOT JUST THE BUBBLE ──────────────────────
-            Reported as: swiping a message left or right slides the bubble, but the timestamp and
-            the full-screen button stay where they are.
-
-            They did, and it was deliberate. The note above says so in as many words — "What MOVES
-            is still only the bubble: `bubbleAnimStyle` stays on the inner view, so the visual is
-            unchanged" — written when the gesture TARGET was widened from the bubble to the row.
-            Keeping the movement on the bubble preserved the old visual exactly, which was the goal
-            at the time; what it also did was tear the row in half during every swipe, because the
-            meta column is a SIBLING of the animated view rather than a child of it.
-
-            `bubbleAnimStyle` is only `transform: [{ translateX }]`, so there is nothing
-            bubble-specific about it and nothing to reinterpret by moving it one level up.
-
-            The comments screen already does it this way: `useCommentGestures` in the same hook file
-            returns its animated style named `rowAnimStyle` and applies it to the whole row. The chat
-            was the one surface that disagreed.
-
-            It stays on the META ROW rather than on `gestureRow` above deliberately. `gestureRow` is
-            the full-width hit area and the reply icon is positioned against it, so both must stay
-            still: the icon is what the swipe reveals, and a reveal target that travels with the
-            thing revealing it would never appear to move. */}
-        <Reanimated.View key={enterKey} style={rowSwipeStyle} entering={enterKey === 'still' ? undefined : BUBBLE_ENTER}>
-        <Reanimated.View ref={bubbleRef} style={bubbleBoxStyle}>
-        {/* Long-press + drag-select is handled by `composedGesture` on the
-            GestureDetector above (UI thread). This wrapper used to be a
-            `Pressable onLongPress`; it's now a plain View so the gesture owns
-            the hold. A quick tap still falls through to inner Pressables
-            (image → viewer), and the menu's own buttons keep tap-to-select. */}
+  // The bubble, placed by either frame. Long-press + drag-select is handled by `composedGesture` on
+  // the GestureDetector in `InteractiveBubbleFrame` (UI thread). This wrapper used to be a
+  // `Pressable onLongPress`; it's now a plain View so the gesture owns the hold. A quick tap still
+  // falls through to inner Pressables (image → viewer), and the menu's own buttons keep
+  // tap-to-select.
+  const body = (
         <View>
           {/* Reply-jump glow — absolute sibling BEHIND the bubble. Negative
               inset + position:absolute means it adds zero layout, so the bubble
@@ -1981,19 +2047,39 @@ function MessageBubble({ message, isOwn, fontSize, bubbleRadius, fontFamily, lin
                 third of the row. */}
           </View>
         </View>
-        </Reanimated.View>
-        {/* The meta column: the time, outside the bubble. Tinted from the theme rather than from the
-            bubble's contrast colour, because it reads against the chat background. The full-screen
-            button that sat above it was removed at the owner's request (Nov 2026). */}
+  );
+  // The meta column: the time, outside the bubble. Tinted from the theme rather than from the
+  // bubble's contrast colour, because it reads against the chat background. The full-screen
+  // button that sat above it was removed at the owner's request (Nov 2026).
+  const meta = (
         <View style={bubbleStyles.metaOutsideCol}>
           <Text variant="caption" color={theme.colors.text.tertiary} style={bubbleStyles.timestampOutside}>
             {timeLabel}
           </Text>
         </View>
-        </Reanimated.View>
-        </View>
-      </GestureDetector>
-    </View>
+  );
+
+  if (resting) return <RestingBubbleFrame isOwn={isOwn} body={body} meta={meta} />;
+  return (
+    <InteractiveBubbleFrame
+      isOwn={isOwn}
+      body={body}
+      meta={meta}
+      enterKey={enterKey}
+      accent={theme.colors.accent.primary}
+      message={message}
+      onReply={onReply}
+      onSwipeActive={onSwipeActive}
+      onLongPress={onLongPress}
+      onMeasured={onMeasured}
+      onFireDragAction={onFireDragAction}
+      dragActive={dragActive}
+      dragFingerY={dragFingerY}
+      hoveredAction={hoveredAction}
+      actionZones={actionZones}
+      heldId={heldId}
+      hiddenId={hiddenId}
+    />
   );
 }
 
