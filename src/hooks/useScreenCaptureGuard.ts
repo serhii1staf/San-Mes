@@ -1,6 +1,8 @@
 import { useCallback, useState } from 'react';
 import { Platform } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+// React Navigation's, not expo-router's: the fork re-renders the calling screen once after it mounts.
+// See src/hooks/useChatKeyboardMode.ts.
+import { useFocusEffect } from '@react-navigation/native';
 
 // ─── Screen-capture protection ───────────────────────────────────────────────
 //

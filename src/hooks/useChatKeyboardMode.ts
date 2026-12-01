@@ -1,6 +1,10 @@
 import { useCallback } from 'react';
 import { Platform } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+// React Navigation's, not expo-router's. expo-router's fork keeps the navigation in state and sets it
+// from an effect (`useOptionalNavigation`), so every screen that calls it renders a second time right
+// after mounting; for the chat that is the whole screen again, inside the push. Screens always have a
+// navigation, so the fork's wait buys nothing here.
+import { useFocusEffect } from '@react-navigation/native';
 
 // ─── Chat keyboard input-mode override (root-cause fix for first-focus jump) ──
 //

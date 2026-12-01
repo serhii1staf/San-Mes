@@ -16,8 +16,10 @@ import Reanimated, {
   makeMutable,
   type SharedValue,
 } from 'react-native-reanimated';
-import { router, useFocusEffect } from 'expo-router';
-import { useIsFocused } from '@react-navigation/native';
+import { router } from 'expo-router';
+// React Navigation's useFocusEffect, not expo-router's, which renders the screen a second time after it
+// mounts. See src/hooks/useChatKeyboardMode.ts.
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { headerScrimHeights, SCRIM_LOCATIONS, topScrimColors } from '../../src/theme/scrim';
