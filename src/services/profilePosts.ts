@@ -75,7 +75,7 @@ function freshFor(profileId: string): number {
 }
 
 type Entry<T> = { at: number; items: T[] };
-type InvalidationKind = 'all' | 'replies';
+type InvalidationKind = 'all' | 'posts' | 'replies';
 const postsMem = new Map<string, Entry<ProfilePost>>();
 const repliesMem = new Map<string, Entry<ProfileReply>>();
 const listeners = new Set<(profileId: string | null, kind: InvalidationKind) => void>();
@@ -138,6 +138,37 @@ export function invalidateProfileReplies(profileId: string | null | undefined): 
   if (!profileId) return;
   repliesMem.delete(profileId);
   markDiskStale(repliesDisk, profileId);
+  notify(profileId, 'replies');
+}
+
+/**
+ * One item deleted here leaves the cached page at once, and the page is fetched again. Invalidating
+ * alone kept the deleted card on screen until that fetch came back: the disk copy it falls back to
+ * still had it.
+ */
+function dropFrom<T extends { id: string }>(
+  mem: Map<string, Entry<T>>,
+  disk: DiskCache<T>,
+  profileId: string,
+  itemId: string,
+): void {
+  const entry = mem.get(profileId) ?? disk.read(profileId);
+  if (!entry) return;
+  const items = entry.items.filter((x) => x.id !== itemId);
+  // Time 0: shown at once, and too old to skip the refetch.
+  mem.set(profileId, { at: 0, items });
+  disk.write(profileId, items, 0);
+}
+
+/** A post deleted from its profile: gone from «Публикации» and «Медиа» at once. */
+export function dropProfilePost(profileId: string, postId: string): void {
+  dropFrom(postsMem, postsDisk, profileId, postId);
+  notify(profileId, 'posts');
+}
+
+/** A comment deleted from «Ответы»: gone from the fan at once. */
+export function dropProfileReply(profileId: string, replyId: string): void {
+  dropFrom(repliesMem, repliesDisk, profileId, replyId);
   notify(profileId, 'replies');
 }
 
@@ -206,7 +237,7 @@ function useCachedList<T>(
 
   useEffect(() => {
     const onInvalidate = (id: string | null, what: InvalidationKind) => {
-      if (what === 'replies' && kind !== 'replies') return;
+      if (what !== 'all' && what !== kind) return;
       if (!id || id === profileId) setNonce((n) => n + 1);
     };
     listeners.add(onInvalidate);

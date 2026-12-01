@@ -1,13 +1,19 @@
 /**
- * Long-press menu for a post card on a profile, in the same layout as the chat and comment menus.
+ * Long-press menu for what a profile shows: a post card («Публикации»), a photo («Медиа») and a reply
+ * card («Ответы»). It is the liquid radial menu (BlobMenu.tsx), opened where the item was held:
  *
- * It replaces the bare "Delete?" alert the cards had after the feed was removed, and brings back
- * what the old post menu offered, plus editing:
- *   own post:    Copy · Edit · Delete, then Share and Copy link
- *   someone's:   Copy · Share · Report, then Copy link and Block
+ *   post, own:          Copy · Edit · Share · Copy link · Delete
+ *   post, someone's:    Copy · Share · Copy link · Report · Block
+ *   photo, own:         Save · Share · Copy link · Edit · Delete (the post it is in)
+ *   photo, someone's:   Save · Share · Copy link · Report
+ *   reply, own:         Open · Copy · Delete
+ *   reply, someone's:   Open · Copy · Report · Block
  *
- * Report and Block must stay reachable on every post that is not ours (App Review 1.2). Report opens
- * a second card with the reasons, in the same place, rather than a new sheet.
+ * Copy is left out when there is no text. Report and Block must stay reachable on everything that is
+ * not ours (App Review 1.2). Report opens the list of reasons (ActionMenu) once the menu has gone.
+ *
+ * A deleted post or reply leaves the cached page at once (`dropProfilePost`, `dropProfileReply`)
+ * instead of staying on screen until the page has been fetched again.
  *
  * Inside a Modal so it covers the tab bar, like the comments menu.
  */
@@ -16,7 +22,8 @@ import { Alert, Modal } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { router } from 'expo-router';
 import { ModalStatusBar } from '../ui/ModalStatusBar';
-import { ActionMenu, type ActionMenuAnchor, type ActionMenuHandle, type ActionMenuItem } from '../ui/ActionMenu';
+import { ActionMenu, type ActionMenuHandle, type ActionMenuItem } from '../ui/ActionMenu';
+import { BlobMenu, type BlobMenuHandle, type BlobMenuItem } from '../ui/BlobMenu';
 import { useT } from '../../i18n/store';
 import { triggerHaptic } from '../../utils/haptics';
 import { showToast } from '../../store/toastStore';
@@ -24,11 +31,24 @@ import { openPostShareSheet } from '../../store/shareSheetStore';
 import { useBlockedUsersStore } from '../../store/blockedUsersStore';
 import { buildPostShareUrl } from '../../utils/appLinks';
 import { stripMarkers } from '../../utils/previewText';
-import { deletePost } from '../../lib/supabase';
+import { deleteComment, deletePost } from '../../lib/supabase';
 import { submitReport } from '../../services/moderation';
-import { invalidateProfilePosts, rememberPostForEdit, type ProfilePost } from '../../services/profilePosts';
+import { saveImageToGallery } from '../../services/saveImageToGallery';
+import {
+  dropProfilePost,
+  dropProfileReply,
+  rememberPostForEdit,
+  type ProfilePost,
+  type ProfileReply,
+} from '../../services/profilePosts';
 
-type PostAction = 'copy' | 'edit' | 'share' | 'delete' | 'report' | 'link' | 'block';
+export type ProfileMenuTarget =
+  | { kind: 'post'; post: ProfilePost }
+  | { kind: 'media'; post: ProfilePost; url: string }
+  /** `text` is the reply's own text, empty for a GIF or a sticker. */
+  | { kind: 'reply'; reply: ProfileReply; text: string };
+
+type Action = 'open' | 'copy' | 'edit' | 'save' | 'share' | 'link' | 'delete' | 'report' | 'block';
 
 const REPORT_CATS = ['spam', 'harassment', 'violence', 'misinformation', 'fraud', 'copyright', 'other'] as const;
 type ReportCat = (typeof REPORT_CATS)[number];
@@ -38,84 +58,165 @@ type ReportCat = (typeof REPORT_CATS)[number];
 const AFTER_MODAL_MS = 350;
 
 export function ProfilePostMenu({
-  post,
-  anchor,
+  target,
+  origin,
   isOwn,
+  profileId,
   authorName,
   onClose,
-  visibleBounds,
 }: {
-  post: ProfilePost;
-  anchor: ActionMenuAnchor | null;
+  target: ProfileMenuTarget;
+  /** Where the item was held, in window coordinates. */
+  origin: { x: number; y: number };
   isOwn: boolean;
+  /** The profile on screen: the author of its posts and of its replies. */
+  profileId: string;
   authorName: string;
   onClose: () => void;
-  /** Window band the cards are visible in (under the pinned tabs, above the tab bar). */
-  visibleBounds?: { top: number; bottom: number };
 }) {
   const t = useT();
   const [step, setStep] = useState<'menu' | 'report'>('menu');
   const nextStep = useRef<'report' | null>(null);
-  const menuRef = useRef<ActionMenuHandle>(null);
-  const text = useMemo(() => stripMarkers(post.content || '').trim(), [post.content]);
+  const blobRef = useRef<BlobMenuHandle>(null);
+  const listRef = useRef<ActionMenuHandle>(null);
+  const post = target.kind === 'reply' ? null : target.post;
+  const text = useMemo(
+    () => (target.kind === 'reply' ? target.text.trim() : stripMarkers(target.post.content || '').trim()),
+    [target],
+  );
 
-  const { top, items } = useMemo(() => {
-    const top: ActionMenuItem<PostAction>[] = [];
-    const items: ActionMenuItem<PostAction>[] = [];
-    if (text) top.push({ id: 'copy', icon: { set: 'feather', name: 'copy' }, label: t('common.copy') });
-    if (isOwn) {
-      top.push({ id: 'edit', icon: { set: 'feather', name: 'edit-2' }, label: t('chat.menu.edit_short') });
-      top.push({ id: 'delete', icon: { set: 'feather', name: 'trash-2' }, label: t('common.delete'), destructive: true });
-      items.push({ id: 'share', icon: { set: 'feather', name: 'send' }, label: t('common.share') });
-    } else {
-      top.push({ id: 'share', icon: { set: 'feather', name: 'send' }, label: t('common.share') });
-      top.push({ id: 'report', icon: { set: 'feather', name: 'flag' }, label: t('chat.menu.report_short'), destructive: true });
+  const items = useMemo<BlobMenuItem<Action>[]>(() => {
+    const out: BlobMenuItem<Action>[] = [];
+    const add = (id: Action, icon: BlobMenuItem['icon'], label: string, destructive?: boolean) =>
+      out.push({ id, icon, label, destructive });
+    if (target.kind === 'reply') {
+      add('open', 'message-circle', t('common.open'));
+      if (text) add('copy', 'copy', t('common.copy'));
+      if (isOwn) {
+        add('delete', 'trash-2', t('common.delete'), true);
+      } else {
+        add('report', 'flag', t('chat.menu.report_short'), true);
+        add('block', 'slash', t('block.action'), true);
+      }
+      return out;
     }
-    items.push({ id: 'link', icon: { set: 'feather', name: 'link' }, label: t('post_menu.copy_link') });
-    if (!isOwn) items.push({ id: 'block', icon: { set: 'feather', name: 'slash' }, label: t('block.action'), destructive: true });
-    return { top, items };
-  }, [text, isOwn, t]);
+    if (target.kind === 'media') {
+      add('save', 'download', t('common.save'));
+      add('share', 'send', t('common.share'));
+      add('link', 'link', t('post_menu.copy_link'));
+      if (isOwn) {
+        add('edit', 'edit-2', t('chat.menu.edit_short'));
+        add('delete', 'trash-2', t('common.delete'), true);
+      } else {
+        add('report', 'flag', t('chat.menu.report_short'), true);
+      }
+      return out;
+    }
+    if (text) add('copy', 'copy', t('common.copy'));
+    if (isOwn) {
+      add('edit', 'edit-2', t('chat.menu.edit_short'));
+      add('share', 'send', t('common.share'));
+      add('link', 'link', t('post_menu.copy_link'));
+      add('delete', 'trash-2', t('common.delete'), true);
+    } else {
+      add('share', 'send', t('common.share'));
+      add('link', 'link', t('post_menu.copy_link'));
+      add('report', 'flag', t('chat.menu.report_short'), true);
+      add('block', 'slash', t('block.action'), true);
+    }
+    return out;
+  }, [target, text, isOwn, t]);
 
   const reasons = useMemo<ActionMenuItem<ReportCat>[]>(
     () => REPORT_CATS.map((key) => ({ id: key, icon: { set: 'feather', name: key === 'other' ? 'more-horizontal' : 'alert-circle' }, label: t(`report.cat.${key}`) })),
     [t],
   );
 
-  const onSelect = useCallback((id: PostAction) => {
+  const deleteItem = useCallback(() => {
+    if (target.kind === 'reply') {
+      const { reply } = target;
+      Alert.alert(t('comments.delete_title'), '', [
+        { text: t('common.cancel'), style: 'cancel' },
+        {
+          text: t('common.delete'),
+          style: 'destructive',
+          onPress: async () => {
+            triggerHaptic('medium');
+            const { error } = await deleteComment(reply.id, profileId, reply.post_id);
+            if (error) {
+              showToast(error, 'alert-circle');
+              return;
+            }
+            dropProfileReply(profileId, reply.id);
+          },
+        },
+      ]);
+      return;
+    }
+    const p = target.post;
+    Alert.alert(t('profile.delete_post_title'), t('profile.delete_post_msg'), [
+      { text: t('common.cancel'), style: 'cancel' },
+      {
+        text: t('common.delete'),
+        style: 'destructive',
+        onPress: async () => {
+          triggerHaptic('medium');
+          const { error } = await deletePost(p.id, p.author_id);
+          if (error) {
+            showToast(error, 'alert-circle');
+            return;
+          }
+          dropProfilePost(p.author_id, p.id);
+          showToast(t('toast.post_deleted'), 'check');
+        },
+      },
+    ]);
+  }, [target, profileId, t]);
+
+  const onSelect = useCallback((id: Action) => {
     switch (id) {
+      case 'open':
+        if (target.kind === 'reply') {
+          const postId = target.reply.post_id;
+          setTimeout(() => router.push({ pathname: '/comments/[id]', params: { id: postId } }), AFTER_MODAL_MS);
+        }
+        break;
       case 'copy':
         void Clipboard.setStringAsync(text);
         showToast(t('toast.copied'), 'check');
         break;
       case 'link':
-        void Clipboard.setStringAsync(buildPostShareUrl(post.id));
-        showToast(t('toast.link_copied'), 'link');
+        if (post) {
+          void Clipboard.setStringAsync(buildPostShareUrl(post.id));
+          showToast(t('toast.link_copied'), 'link');
+        }
         break;
       case 'share':
-        setTimeout(() => openPostShareSheet(post.id, text), AFTER_MODAL_MS);
+        if (post) setTimeout(() => openPostShareSheet(post.id, text), AFTER_MODAL_MS);
+        break;
+      case 'save':
+        if (target.kind === 'media') {
+          void saveImageToGallery(target.url).then((result) => {
+            if (result === 'saved') {
+              triggerHaptic('medium');
+              showToast(t('swipeable.saved_to_gallery'), 'check');
+            } else if (result === 'denied') {
+              showToast(t('chat.viewer.save_denied'), 'alert-circle');
+            } else {
+              showToast(t('swipeable.save_failed'), 'alert-circle');
+            }
+          });
+        }
         break;
       case 'edit':
         // The editor is the new-post screen with `editId`; it saves through PATCH /v1/posts/:id.
-        rememberPostForEdit(post);
-        setTimeout(() => router.push({ pathname: '/post/new', params: { editId: post.id } } as any), AFTER_MODAL_MS);
+        if (post) {
+          rememberPostForEdit(post);
+          setTimeout(() => router.push({ pathname: '/post/new', params: { editId: post.id } } as any), AFTER_MODAL_MS);
+        }
         break;
       case 'delete':
-        Alert.alert(t('profile.delete_post_title'), t('profile.delete_post_msg'), [
-          { text: t('common.cancel'), style: 'cancel' },
-          {
-            text: t('common.delete'),
-            style: 'destructive',
-            onPress: async () => {
-              const { error } = await deletePost(post.id, post.author_id);
-              if (error) {
-                showToast(error, 'alert-circle');
-                return;
-              }
-              invalidateProfilePosts(post.author_id);
-              showToast(t('toast.post_deleted'), 'check');
-            },
-          },
-        ]);
+        deleteItem();
         break;
       case 'block':
         Alert.alert(t('block.confirm_title', undefined, { username: authorName }), t('block.confirm_msg'), [
@@ -125,7 +226,8 @@ export function ProfilePostMenu({
             style: 'destructive',
             onPress: () => {
               triggerHaptic('medium');
-              useBlockedUsersStore.getState().block(post.author_id);
+              // A reply on a profile is that profile's own comment.
+              useBlockedUsersStore.getState().block(post ? post.author_id : profileId);
               showToast(t('block.toast.blocked'), 'slash');
             },
           },
@@ -134,10 +236,10 @@ export function ProfilePostMenu({
       case 'report':
         break;
     }
-  }, [text, post.id, post.author_id, authorName, t]);
+  }, [target, post, text, profileId, authorName, deleteItem, t]);
 
-  // The first card has animated out by the time `onClose` runs. For Report that is the moment to
-  // show the reasons card in its place; for everything else the whole menu is done.
+  // The radial menu has poured back in by the time `onClose` runs. For Report that is the moment to
+  // show the reasons in its place; for everything else the whole menu is done.
   const onFirstClosed = useCallback(() => {
     if (nextStep.current === 'report') {
       nextStep.current = null;
@@ -147,31 +249,34 @@ export function ProfilePostMenu({
     onClose();
   }, [onClose]);
 
-  // Report has to be known when the card is PRESSED, before its close animation ends and
+  // Report has to be known when the button is PRESSED, before the close animation ends and
   // `onFirstClosed` decides what comes next.
-  const onWillSelect = useCallback((id: PostAction) => {
+  const onWillSelect = useCallback((id: Action) => {
     if (id === 'report') nextStep.current = 'report';
   }, []);
 
   const onReason = useCallback((cat: ReportCat) => {
     triggerHaptic('medium');
-    void submitReport({ targetType: 'post', targetId: post.id, category: cat });
+    void submitReport(
+      target.kind === 'reply'
+        ? { targetType: 'comment', targetId: target.reply.id, category: cat }
+        : { targetType: 'post', targetId: target.post.id, category: cat },
+    );
     showToast(t('toast.report_sent'), 'flag');
-  }, [post.id, t]);
+  }, [target, t]);
+
+  const onRequestClose = useCallback(() => {
+    if (step === 'menu') blobRef.current?.dismiss();
+    else listRef.current?.dismiss();
+  }, [step]);
 
   return (
-    <Modal visible transparent animationType="none" statusBarTranslucent onRequestClose={() => menuRef.current?.dismiss()}>
+    <Modal visible transparent animationType="none" statusBarTranslucent onRequestClose={onRequestClose}>
       <ModalStatusBar />
       {step === 'menu' ? (
-        <ActionMenu<PostAction>
-          key="menu"
-          ref={menuRef}
-          anchor={anchor}
-          // The held card stays lit in a cut-out of the dim (same radius as the card).
-          spotlightRadius={28}
-          spotlightBounds={visibleBounds}
-          align="left"
-          top={top}
+        <BlobMenu<Action>
+          ref={blobRef}
+          origin={origin}
           items={items}
           onWillSelect={onWillSelect}
           onSelect={onSelect}
@@ -179,11 +284,8 @@ export function ProfilePostMenu({
         />
       ) : (
         <ActionMenu<ReportCat>
-          key="report"
-          ref={menuRef}
-          anchor={anchor}
-          spotlightRadius={28}
-          spotlightBounds={visibleBounds}
+          ref={listRef}
+          anchor={null}
           align="left"
           title={t('report.title')}
           items={reasons}

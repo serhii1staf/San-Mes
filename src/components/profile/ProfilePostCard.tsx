@@ -9,10 +9,9 @@
  * posts), repost embeds (reposts are not shown on profiles) and FlashList's mapping helper (the
  * profile renders plain views).
  */
-import React, { memo, useMemo, useRef } from 'react';
-import { View, Pressable, StyleSheet } from 'react-native';
+import React, { memo, useMemo } from 'react';
+import { View, Pressable, StyleSheet, type GestureResponderEvent } from 'react-native';
 import { useTheme } from '../../theme';
-import type { ActionMenuAnchor } from '../ui/ActionMenu';
 import { Text } from '../ui/Text';
 import { Avatar } from '../ui/Avatar';
 import { CachedImage } from '../ui/CachedImage';
@@ -38,8 +37,8 @@ export interface ProfilePostCardProps {
   /** The viewer's post decoration token (`useProfileAppearanceStore.postEmoji`). */
   postEmoji?: string;
   onPress: (post: ProfilePost) => void;
-  /** `anchor` is the card's window rect, for the menu to open next to it. */
-  onLongPress?: (post: ProfilePost, anchor: ActionMenuAnchor | null) => void;
+  /** `point` is where the card was held, in window coordinates: the menu opens from there. */
+  onLongPress?: (post: ProfilePost, point: { x: number; y: number }) => void;
 }
 
 const styles = StyleSheet.create({
@@ -97,34 +96,13 @@ function ProfilePostCardBase({ post, authorName, authorEmoji, authorVerified, au
   );
   const tertiary = theme.colors.text.tertiary;
 
-  // The menu opens next to the card, so the long-press measures it first (one frame at most; if the
-  // measurement does not come back promptly the menu opens centred).
-  const cardRef = useRef<View>(null);
+  // The menu pours out of the spot that was held (BlobMenu.tsx), so the press point is all it needs.
   const longPress = onLongPress
-    ? () => {
-        const node = cardRef.current;
-        if (!node) {
-          onLongPress(post, null);
-          return;
-        }
-        let done = false;
-        const fallback = setTimeout(() => {
-          if (done) return;
-          done = true;
-          onLongPress(post, null);
-        }, 120);
-        node.measureInWindow((x, y, width, height) => {
-          if (done) return;
-          done = true;
-          clearTimeout(fallback);
-          onLongPress(post, { x, y, width, height });
-        });
-      }
+    ? (e: GestureResponderEvent) => onLongPress(post, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
     : undefined;
 
   return (
     <Pressable
-      ref={cardRef}
       onPress={() => onPress(post)}
       onLongPress={longPress}
       delayLongPress={400}

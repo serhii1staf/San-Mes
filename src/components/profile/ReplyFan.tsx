@@ -27,9 +27,10 @@ import { UI_RUNTIME_MAPPERS } from '../../utils/workletGuards';
 /**
  * «Ответы» as a fan of cards, the way the owner's reference lays a post's photos out: one card
  * upright in the middle, its neighbours tilted out to the sides behind it. A sideways drag moves the
- * fan; a tap on the middle card opens its thread, a tap on a side card brings it to the middle. A
- * card is the reply and nothing else: its sticker or GIF, or its text. With three replies or more the
- * fan opens on the second one, so it opens balanced, the newest on the left.
+ * fan; a tap on the middle card opens its thread, a tap on a side card brings it to the middle, and
+ * holding the middle card opens its menu (ProfilePostMenu.tsx). A card is the reply and nothing
+ * else: its sticker or GIF, or its text. With three replies or more the fan opens on the second one,
+ * so it opens balanced, the newest on the left.
  *
  * COST. Only the cards within two places of the middle are mounted, so thirty replies are five cards.
  * The fan's position is one shared value, moved by the pan on the UI thread; React renders again only
@@ -83,10 +84,13 @@ function cardPose(d: number, step: number) {
 export const ReplyFan = memo(function ReplyFan({
   cards,
   onOpen,
+  onHold,
   playing,
 }: {
   cards: ReplyFanCard[];
   onOpen: (postId: string) => void;
+  /** The middle card was held: its menu opens from `point` (window coordinates). */
+  onHold?: (card: ReplyFanCard, point: { x: number; y: number }) => void;
   /** The tab is the selected one: the middle card's GIF or sticker may play. */
   playing: boolean;
 }) {
@@ -104,14 +108,18 @@ export const ReplyFan = memo(function ReplyFan({
   const [front, setFront] = useState(home);
   const pos = useSharedValue(home);
   const start = useSharedValue(0);
+  // A card is being held for its menu: the fan stays where it is until the finger is lifted.
+  const held = useSharedValue(0);
   const frontRef = useRef(front);
   const cardsRef = useRef(cards);
   const onOpenRef = useRef(onOpen);
+  const onHoldRef = useRef(onHold);
   // Until the reader moves the fan, a refreshed page opens balanced again instead of following a card.
   const touchedRef = useRef(false);
   useLayoutEffect(() => {
     cardsRef.current = cards;
     onOpenRef.current = onOpen;
+    onHoldRef.current = onHold;
   });
 
   const onFront = useCallback((i: number) => {
@@ -161,6 +169,10 @@ export const ReplyFan = memo(function ReplyFan({
     triggerHaptic('light');
     pos.value = withSpring(i, SPRING);
   }, [pos]);
+  const onHoldCard = useCallback((i: number, x: number, y: number) => {
+    const card = cardsRef.current[i];
+    if (card && i === frontRef.current) onHoldRef.current?.(card, { x, y });
+  }, []);
 
   const atStart = front === 0;
   const pan = useMemo(
@@ -170,16 +182,19 @@ export const ReplyFan = memo(function ReplyFan({
         .activeOffsetX(atStart ? [-CLAIM_X, 9999] : [-CLAIM_X, CLAIM_X])
         .failOffsetY([-FAIL_Y, FAIL_Y])
         .onStart((e) => {
+          if (held.value) return;
           // From where the fan is now (it may still be settling), without the travel that claimed it.
           start.value = pos.value + e.translationX / step;
           runOnJS(markTouched)();
         })
         .onUpdate((e) => {
+          if (held.value) return;
           const raw = start.value - e.translationX / step;
           // A little give past either end, like a scroll view's edge.
           pos.value = raw < 0 ? raw * 0.25 : raw > last ? last + (raw - last) * 0.25 : raw;
         })
         .onEnd((e) => {
+          if (held.value) return;
           const from = Math.round(start.value);
           // A flick carries on, up to two cards.
           const flung = Math.round(pos.value - (e.velocityX / step) * 0.15);
@@ -187,7 +202,7 @@ export const ReplyFan = memo(function ReplyFan({
           pos.value = withSpring(target, { ...SPRING, velocity: -e.velocityX / step });
           if (target !== from) runOnJS(tick)();
         }),
-    [atStart, step, last, pos, start, markTouched, tick],
+    [atStart, step, last, pos, start, held, markTouched, tick],
   );
 
   const lo = Math.max(0, front - WINDOW);
@@ -225,6 +240,8 @@ export const ReplyFan = memo(function ReplyFan({
             playing={live && i === front}
             stickerLabel={stickerLabel}
             onTap={onTap}
+            held={held}
+            onHold={onHold ? onHoldCard : undefined}
           />
         ))}
       </View>
@@ -248,6 +265,8 @@ const FanCard = memo(function FanCard({
   playing,
   stickerLabel,
   onTap,
+  held,
+  onHold,
 }: {
   index: number;
   /** Places from the middle when it rendered: its pose for the first run on the JS thread. */
@@ -266,6 +285,9 @@ const FanCard = memo(function FanCard({
   playing: boolean;
   stickerLabel: string;
   onTap: (index: number) => void;
+  held: SharedValue<number>;
+  /** Only the middle card opens a menu when held. */
+  onHold?: (index: number, x: number, y: number) => void;
 }) {
   // The first run is on the JS thread, where reading `pos` waits for the UI thread (workletGuards.ts),
   // so it poses the card where it rests. `rest` is left out of the dependencies: only that run reads it.
@@ -277,16 +299,29 @@ const FanCard = memo(function FanCard({
     const d = UI_RUNTIME_MAPPERS && !globalThis._WORKLET ? rest : index - pos.value;
     return { opacity: interpolate(Math.abs(d), [0, 1], [0, shade], Extrapolation.CLAMP) };
   }, [index, shade]);
-  // A Pressable would take the touch from the fan's pan on Android, so the tap is a gesture too.
-  const tap = useMemo(
-    () =>
-      Gesture.Tap()
-        .maxDistance(10)
-        .onEnd((_e, ok) => {
-          if (ok) runOnJS(onTap)(index);
-        }),
-    [onTap, index],
-  );
+  // A Pressable would take the touch from the fan's pan on Android, so the tap and the hold are
+  // gestures too. The hold comes first: a tap is a touch that was lifted before it.
+  const canHold = isFront && !!onHold;
+  const gesture = useMemo(() => {
+    const tap = Gesture.Tap()
+      .maxDistance(10)
+      .onEnd((_e, ok) => {
+        if (ok) runOnJS(onTap)(index);
+      });
+    if (!onHold) return tap;
+    const hold = Gesture.LongPress()
+      .enabled(canHold)
+      .minDuration(400)
+      .maxDistance(10)
+      .onStart((e) => {
+        held.value = 1;
+        runOnJS(onHold)(index, e.absoluteX, e.absoluteY);
+      })
+      .onFinalize(() => {
+        held.value = 0;
+      });
+    return Gesture.Exclusive(hold, tap);
+  }, [onTap, onHold, canHold, held, index]);
   const onAction = useCallback(() => onTap(index), [onTap, index]);
   const cutout = !!card.gif && isCutoutCapableUrl(card.gif);
   return (
@@ -306,7 +341,7 @@ const FanCard = memo(function FanCard({
         )}
         <Reanimated.View pointerEvents="none" style={[styles.shade, shadeStyle]} />
       </View>
-      <GestureDetector gesture={tap}>
+      <GestureDetector gesture={gesture}>
         <View
           style={StyleSheet.absoluteFill}
           accessible
