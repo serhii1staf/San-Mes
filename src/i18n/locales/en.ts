@@ -206,6 +206,8 @@ const en: Record<string, string> = {
   'auth.flow.name_title': "What's your name?",
   'auth.flow.name_subtitle': 'People you talk to will see your name and username.',
   'auth.flow.name_placeholder': 'Name',
+  'auth.flow.username_rule': 'Username: 4 to 16 characters, only a–z, 0–9 and _',
+  'auth.flow.name_not_allowed': "This name can't be used. Try another one.",
   'auth.flow.emoji_title': 'Your emoji',
   'auth.flow.emoji_subtitle': 'It will be your avatar. You can change it in your profile.',
   'auth.flow.more_emoji': 'Another emoji',

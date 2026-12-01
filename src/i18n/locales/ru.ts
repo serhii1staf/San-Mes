@@ -211,6 +211,8 @@ const ru: Record<string, string> = {
   'auth.flow.name_title': 'Как тебя зовут?',
   'auth.flow.name_subtitle': 'Имя и юзернейм увидят собеседники.',
   'auth.flow.name_placeholder': 'Имя',
+  'auth.flow.username_rule': 'Юзернейм: от 4 до 16 символов, только латиница, цифры и _',
+  'auth.flow.name_not_allowed': 'Такое имя использовать нельзя. Попробуй другое.',
   'auth.flow.emoji_title': 'Твой эмодзи',
   'auth.flow.emoji_subtitle': 'Он будет твоим аватаром. Поменять можно в профиле.',
   'auth.flow.more_emoji': 'Другой эмодзи',

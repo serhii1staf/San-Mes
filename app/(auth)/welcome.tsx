@@ -62,6 +62,7 @@ import { useSettingsStore } from '../../src/store/settingsStore';
 import { loginUser, registerUser } from '../../src/lib/supabase';
 import { useT } from '../../src/i18n/store';
 import { validateName } from '../../src/services/moderation/index';
+import { apiGet } from '../../src/services/apiClient';
 
 const WORDMARK = require('../../assets/brand/san-wordmark.png');
 const WORDMARK_ASPECT = 894 / 348;
@@ -102,10 +103,46 @@ const hasBannedWord = (value: string) => {
   const lower = value.toLowerCase();
   return BANNED_WORDS.some((w) => lower.includes(w));
 };
-const nameValid = (v: string) => v.trim().length >= 2 && !hasBannedWord(v);
-const usernameValid = (v: string) => v.length >= 4 && v.length <= 16 && !hasBannedWord(v);
+/**
+ * Why a name or @username cannot be used, as an i18n key, or null. Both checks run as the field is
+ * typed. A hit on the list above used to grey Continue out with no reason given; the list matches
+ * inside words ("ass" in "Hassan"), so its reason is a neutral one.
+ */
+function nameProblem(value: string): string | null {
+  if (!value.trim()) return null;
+  const check = validateName(value);
+  if (!check.ok) return check.reasonKey || 'moderation.reason.profanity';
+  return hasBannedWord(value) ? 'auth.flow.name_not_allowed' : null;
+}
 const deriveUsername = (n: string) =>
   n.toLowerCase().trim().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '').slice(0, 16);
+
+type UsernameState = 'free' | 'taken' | 'unknown';
+/** The pause after the last keystroke before the @username is looked up. */
+const USERNAME_CHECK_DELAY_MS = 400;
+const USERNAME_CHECK_TIMEOUT_MS = 5000;
+/** How long Continue waits for a lookup still on its way; past that, the final request decides. */
+const CONTINUE_WAIT_MS = 3000;
+
+/**
+ * Whether a @username is free, from the public profile lookup (200 + null when nobody has it). It
+ * reads the same column with the same lowercase value as the uniqueness check of the register route
+ * (workers/api/src/routes/auth.ts). 'unknown' when no answer came: offline, a timeout, a server error.
+ */
+async function lookUpUsername(username: string): Promise<UsernameState> {
+  try {
+    const { data, error } = await apiGet<{ id: string } | null>(
+      `/v1/profiles/by-username/${encodeURIComponent(username)}`,
+      // A public read. Without a token, one left over from a signed-out account cannot set off the
+      // 401 sign-out path from this screen.
+      { skipAuth: true, timeoutMs: USERNAME_CHECK_TIMEOUT_MS },
+    );
+    if (error) return 'unknown';
+    return data ? 'taken' : 'free';
+  } catch {
+    return 'unknown';
+  }
+}
 
 /** 12 characters without I, O, 0 and 1, as before. */
 function generateDeviceKey(): string {
@@ -149,6 +186,11 @@ export default function AuthScreen() {
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [usernameEdited, setUsernameEdited] = useState(false);
+  // The answer for each @username looked up on this screen. Keyed by the username, so an answer that
+  // arrives late fills its own entry and never stands for the one in the field now.
+  const [usernameStates, setUsernameStates] = useState<Record<string, UsernameState>>({});
+  // Continue is waiting for a lookup.
+  const [continuing, setContinuing] = useState(false);
   const [emoji, setEmoji] = useState('');
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
@@ -167,6 +209,11 @@ export default function AuthScreen() {
   const nameRef = useRef<TextInput>(null);
   const usernameRef = useRef<TextInput>(null);
   const pinRef = useRef<PinFieldHandle>(null);
+  const lookups = useRef(new Map<string, Promise<UsernameState>>());
+  // Bumped by every edit on the name step and every step change, so a Continue that is still waiting
+  // for a lookup does not go on with what the user has since changed or left.
+  const nameStepEdits = useRef(0);
+  const focusUsernameNext = useRef(false);
 
   // ── Geometry and motion ─────────────────────────────────────────────────────
   //
@@ -260,6 +307,7 @@ export default function AuthScreen() {
 
   const closeToWelcome = useCallback(() => {
     Keyboard.dismiss();
+    nameStepEdits.current += 1;
     setError('');
     RNAnimated.parallel([
       RNAnimated.timing(formFade, { toValue: 0, duration: 140, useNativeDriver: true }),
@@ -272,6 +320,7 @@ export default function AuthScreen() {
   const goTo = useCallback((next: Step, dir: 1 | -1 = 1) => {
     direction.current = dir;
     firstStep.current = false;
+    nameStepEdits.current += 1;
     setError('');
     setStep(next);
   }, []);
@@ -318,8 +367,11 @@ export default function AuthScreen() {
     if (mode === 'welcome' || !formShown) return;
     const id = setTimeout(() => {
       if (step === 'key') keyRef.current?.focus();
-      else if (step === 'name') nameRef.current?.focus();
-      else if (step === 'pin' || step === 'newPin' || step === 'confirm') pinRef.current?.focus();
+      else if (step === 'name') {
+        // The username field, when the server has just refused the username.
+        (focusUsernameNext.current ? usernameRef : nameRef).current?.focus();
+        focusUsernameNext.current = false;
+      } else if (step === 'pin' || step === 'newPin' || step === 'confirm') pinRef.current?.focus();
       else Keyboard.dismiss();
     }, 300);
     return () => clearTimeout(id);
@@ -365,28 +417,76 @@ export default function AuthScreen() {
   // ── Sign up ─────────────────────────────────────────────────────────────────
   const onNameChange = (v: string) => {
     const next = v.slice(0, 24);
+    nameStepEdits.current += 1;
     setName(next);
     if (!usernameEdited) setUsername(deriveUsername(next));
     setError('');
   };
   const onUsernameChange = (v: string) => {
+    nameStepEdits.current += 1;
     setUsernameEdited(true);
     setUsername(v.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 16));
     setError('');
   };
-  const nameStepValid = nameValid(name) && usernameValid(username);
 
-  const continueFromName = () => {
-    if (!nameStepValid) return;
-    // The full moderation pipeline (NFKC, confusables, leet) before the name step is left.
-    for (const value of [name, username]) {
-      const check = validateName(value);
-      if (!check.ok) {
-        setError(t(check.reasonKey || 'moderation.reason.profanity'));
+  // ── The name step refuses what the final request would refuse ──
+  //
+  // Reported: the name step said the name was fine, and only "Create account", after the emoji and
+  // both codes, said the username was taken. Its tick meant 4-16 characters; only the server checked
+  // uniqueness, on that last request. Now every rule is applied as the fields are typed, uniqueness
+  // through the public profile lookup. When that lookup gets no answer the user may go on, and the
+  // final request decides.
+  const nameProblemKey = useMemo(() => nameProblem(name), [name]);
+  const usernameProblemKey = useMemo(() => nameProblem(username), [username]);
+  const nameOk = name.trim().length >= 2 && !nameProblemKey;
+  const usernameOk = username.length >= 4 && username.length <= 16 && !usernameProblemKey;
+  // undefined until the lookup has answered.
+  const usernameState: UsernameState | undefined = usernameOk ? usernameStates[username] : undefined;
+  const nameStepValid = nameOk && usernameOk && usernameState !== 'taken';
+  // The emoji, both codes and the key are all still set only when the final request has sent the user
+  // back here (going back by hand clears the confirmation), so Continue then returns straight to
+  // "Create account".
+  const laterStepsDone = !!emoji && newPin.length === 4 && confirmPin === newPin && !!newKey;
+
+  // One request per username at a time, shared by the typing check and Continue.
+  const lookUp = useCallback((value: string): Promise<UsernameState> => {
+    let pending = lookups.current.get(value);
+    if (!pending) {
+      pending = lookUpUsername(value).then((state) => {
+        lookups.current.delete(value);
+        setUsernameStates((prev) => (prev[value] === state ? prev : { ...prev, [value]: state }));
+        return state;
+      });
+      lookups.current.set(value, pending);
+    }
+    return pending;
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'register' || step !== 'name' || !usernameOk || usernameState !== undefined) return;
+    const id = setTimeout(() => { void lookUp(username); }, USERNAME_CHECK_DELAY_MS);
+    return () => clearTimeout(id);
+  }, [mode, step, username, usernameOk, usernameState, lookUp]);
+
+  const continueFromName = async () => {
+    if (!nameStepValid || continuing) return;
+    if (usernameState !== 'free') {
+      // Not answered yet, or no answer last time: ask now and wait a little for it.
+      const edits = nameStepEdits.current;
+      setContinuing(true);
+      const state = await Promise.race([
+        lookUp(username),
+        new Promise<UsernameState>((resolve) => setTimeout(() => resolve('unknown'), CONTINUE_WAIT_MS)),
+      ]);
+      setContinuing(false);
+      if (edits !== nameStepEdits.current) return;
+      if (state === 'taken') {
+        // The reason shows under the fields once the answer is stored.
+        notify('error');
         return;
       }
     }
-    goTo('emoji');
+    goTo(laterStepsDone ? 'reveal' : 'emoji');
   };
 
   const onConfirmComplete = (value: string) => {
@@ -405,8 +505,9 @@ export default function AuthScreen() {
     if (busy || !newKey) return;
     setBusy(true);
     setError('');
+    const submitted = (username || deriveUsername(name) || 'user').slice(0, 16);
     const { profile, error: regError } = await registerUser({
-      username: (username || deriveUsername(name) || 'user').slice(0, 16),
+      username: submitted,
       displayName: name.trim(),
       emoji,
       pin: newPin,
@@ -417,6 +518,11 @@ export default function AuthScreen() {
       notify('error');
       const taken = t('auth.error.username_taken');
       if (regError === taken) {
+        // Taken since the name step checked it, or that check got no answer. Back there with the
+        // reason, the cursor in the username; the emoji, the code and the key stay, so Continue there
+        // comes straight back here.
+        setUsernameStates((prev) => ({ ...prev, [submitted]: 'taken' }));
+        focusUsernameNext.current = true;
         goTo('name', -1);
         setError(taken);
         return;
@@ -457,11 +563,13 @@ export default function AuthScreen() {
   const enterFrom = firstStep.current ? 18 : direction.current > 0 ? 26 : -26;
   const enterAxis: 'x' | 'y' = firstStep.current ? 'y' : 'x';
 
-  const errorLine = error ? (
-    <Appear key={error} duration={180} style={styles.errorWrap}>
-      <Text color={AUTH.error} style={styles.errorText}>{error}</Text>
+  // `hint` is for a rule still being met while the user types; it is not an error.
+  const messageLine = (message: string, hint = false) => (message ? (
+    <Appear key={message} duration={180} style={styles.errorWrap}>
+      <Text color={hint ? AUTH.text2 : AUTH.error} style={styles.errorText}>{message}</Text>
     </Appear>
-  ) : null;
+  ) : null);
+  const errorLine = messageLine(error);
 
   let content: React.ReactNode = null;
   if (mode === 'login' && step === 'key') {
@@ -505,6 +613,20 @@ export default function AuthScreen() {
       </>
     );
   } else if (mode === 'register' && step === 'name') {
+    // The first problem, in the order the fields are filled in.
+    const problemKey = nameProblemKey || usernameProblemKey || (usernameState === 'taken' ? 'auth.error.username_taken' : null);
+    // Why Continue is still grey when the username is too short. Shown while the username is typed,
+    // or when the name gave none (a name in Cyrillic); not while a Latin name is still being typed,
+    // where it would come and go and push the button down and up.
+    const showRule = !error && !problemKey && username.length < 4 && (usernameEdited || (nameOk && !username));
+    // The tick only once the server has said the username is free; a spinner while it is asked, and no
+    // mark when no answer came ('unknown').
+    let usernameMark: React.ReactNode = null;
+    if (username.length >= 4) {
+      if (!usernameOk || usernameState === 'taken') usernameMark = <Feather name="x-circle" size={19} color={AUTH.error} />;
+      else if (usernameState === 'free') usernameMark = <Feather name="check-circle" size={19} color={AUTH.ok} />;
+      else if (usernameState === undefined) usernameMark = <ActivityIndicator size="small" color={AUTH.text2} />;
+    }
     content = (
       <>
         <StepHeader
@@ -535,16 +657,12 @@ export default function AuthScreen() {
           textContentType="username"
           returnKeyType="next"
           onSubmitEditing={continueFromName}
-          right={username.length >= 4 ? (
-            <Feather
-              name={usernameValid(username) ? 'check-circle' : 'x-circle'}
-              size={19}
-              color={usernameValid(username) ? AUTH.ok : AUTH.error}
-            />
-          ) : null}
+          right={usernameMark}
         />
-        {errorLine}
-        <PillButton label={t('common.continue')} onPress={continueFromName} disabled={!nameStepValid} style={styles.cta} />
+        {showRule
+          ? messageLine(t('auth.flow.username_rule'), true)
+          : messageLine(error || (problemKey ? t(problemKey) : ''))}
+        <PillButton label={t('common.continue')} onPress={continueFromName} disabled={!nameStepValid} busy={continuing} style={styles.cta} />
       </>
     );
   } else if (mode === 'register' && step === 'emoji') {
