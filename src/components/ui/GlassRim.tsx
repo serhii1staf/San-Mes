@@ -14,12 +14,14 @@
  * the frost and the lit rim. On iOS 26 the native glass refracts.
  *
  * One image per shape, prerendered at @1x/@2x/@3x, so there is nothing to compute or rasterise at run
- * time: the GPU draws a texture.
+ * time: the GPU draws a texture. Each is drawn for the exact box it fills. Stretched onto another size,
+ * iOS resamples it (React Native's image views filter trilinearly), and a band this thin comes out
+ * fainter, softer and uneven round the curve.
  */
 import React, { memo } from 'react';
 import { Image, StyleSheet, type ImageSourcePropType } from 'react-native';
 
-export type GlassRimShape = 'bar' | 'capsule' | 'dial';
+export type GlassRimShape = 'bar' | 'capsule' | 'dial' | 'round42' | 'round46' | 'round54';
 
 const RIMS: Record<GlassRimShape, ImageSourcePropType> = {
   // The tab bar's main capsule, 171 x 60 inside its border.
@@ -28,6 +30,11 @@ const RIMS: Record<GlassRimShape, ImageSourcePropType> = {
   capsule: require('../../../assets/glass/rim-capsule.png'),
   // The quick-dial buttons above the profile capsule, 49 x 49 inside their border.
   dial: require('../../../assets/glass/rim-dial.png'),
+  // Round buttons on `OverlayButtonSurface`, which have no border: these carry glisse's edge line as
+  // well. The photo viewer's controls (42 pt) and the QR screen's (46 and 54 pt).
+  round42: require('../../../assets/glass/rim-round42.png'),
+  round46: require('../../../assets/glass/rim-round46.png'),
+  round54: require('../../../assets/glass/rim-round54.png'),
 };
 
 export const GlassRim = memo(function GlassRim({ shape }: { shape: GlassRimShape }) {

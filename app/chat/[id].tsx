@@ -6114,6 +6114,9 @@ export default function ChatScreen() {
             togglePinnedMessage(conversationId, viewerMsg.id);
           }}
         />
+        {/* No report button here, by request: download and pin are what the viewer is for. Someone
+            else's photo is still reported from its message's hold menu («Пожаловаться»,
+            MessageContextMenu), which is the report path App Review 1.2 needs. */}
         {own ? (
           <ViewerActionButton
             icon="trash-2"
@@ -6121,19 +6124,11 @@ export default function ChatScreen() {
             accessibilityLabel={t('chat.menu.delete')}
             onPress={() => { void deleteViewerPhoto(); }}
           />
-        ) : (
-          // Report someone else's photo (App Review 1.2), the same flow as the message menu's
-          // «Пожаловаться»: the reason sheet, then `submitReport` for the message.
-          <ViewerActionButton
-            icon="flag"
-            accessibilityLabel={t('chat.menu.report')}
-            onPress={() => handleMenuAction('report', viewerMsg)}
-          />
-        )}
+        ) : null}
         </View>
       </View>
     );
-  }, [viewerMsg, currentUserId, conversationId, pinnedIds, togglePinnedMessage, deleteViewerPhoto, saveViewerPhoto, handleMenuAction, t]);
+  }, [viewerMsg, currentUserId, conversationId, pinnedIds, togglePinnedMessage, deleteViewerPhoto, saveViewerPhoto, t]);
 
   const onDeleteSearchResult = useCallback(() => {
     if (!activeMatchMessage) return;
