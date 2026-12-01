@@ -1,7 +1,8 @@
 import React from 'react';
-import { View, TextInput, Pressable } from 'react-native';
+import { View, Pressable } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import Reanimated, { useAnimatedStyle, interpolate, Extrapolation, SharedValue } from 'react-native-reanimated';
+import { CenteredSearchInput } from './CenteredSearchInput';
 
 /**
  * The app's search field, with a Telegram-style squash on scroll.
@@ -53,6 +54,9 @@ export const SEARCH_FIELD_HEIGHT = 44;
 /** Height of the fixed box the pill lives in — pill + the gap to whatever follows. */
 export const SEARCH_ZONE_HEIGHT = SEARCH_FIELD_HEIGHT + 8;
 
+/** The pill's hairline; the centred placeholder's box sits inside it. */
+const PILL_BORDER = 1;
+
 export const CollapsingSearchField = React.memo(function CollapsingSearchField({
   value,
   onChangeText,
@@ -87,15 +91,21 @@ export const CollapsingSearchField = React.memo(function CollapsingSearchField({
             backgroundColor: theme.colors.background.elevated,
             borderRadius: theme.borderRadius.pill,
             paddingHorizontal: theme.spacing.base,
-            borderWidth: 1,
+            borderWidth: PILL_BORDER,
             borderColor: theme.colors.border.light,
             overflow: 'hidden',
           },
           pillStyle,
         ]}
       >
-        <Feather name="search" size={16} color={theme.colors.text.tertiary} />
-        <TextInput
+        {/* Icon and placeholder centred while the field is idle (Telegram). The pill's height
+            animates, so the group takes a fixed box and follows the squash with a transform. */}
+        <CenteredSearchInput
+          icon={<Feather name="search" size={16} color={theme.colors.text.tertiary} />}
+          iconSize={16}
+          iconGap={theme.spacing.sm}
+          insetLeft={theme.spacing.base}
+          squash={{ progress, height: SEARCH_FIELD_HEIGHT, border: PILL_BORDER }}
           value={value}
           onChangeText={onChangeText}
           placeholder={placeholder}

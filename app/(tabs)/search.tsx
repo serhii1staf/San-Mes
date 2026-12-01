@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, memo } from 'react';
-import { View, Pressable, ViewStyle, FlatList, ScrollView, ActivityIndicator, Text as RNText, TextInput, InteractionManager, Keyboard, StyleSheet } from 'react-native';
+import { View, Pressable, ViewStyle, FlatList, ScrollView, ActivityIndicator, Text as RNText, InteractionManager, Keyboard, StyleSheet } from 'react-native';
 import Reanimated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { useKeyboardHandler } from 'react-native-keyboard-controller';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -15,6 +15,7 @@ import { CachedImage } from '../../src/components/ui/CachedImage';
 import { VerifiedBadge } from '../../src/components/ui/VerifiedBadge';
 import { UserBadge } from '../../src/components/ui/UserBadge';
 import { NativeGlassView, useLiquidGlassActive } from '../../src/components/ui/LiquidGlass';
+import { CenteredSearchInput } from '../../src/components/ui/CenteredSearchInput';
 import { getTabBarHeight } from '../../src/components/navigation/CustomTabBar';
 import { syncProfiles } from '../../src/services/syncService';
 import { useEntityStore } from '../../src/services/entityStore';
@@ -125,6 +126,9 @@ const RECENT_LIMIT = 12;
 const FIELD_HEIGHT = 50;
 const FIELD_GAP_ABOVE_BAR = 10;
 const FIELD_GAP_ABOVE_KEYBOARD = 8;
+/** The field's left padding and the gap between its parts; the centred placeholder lines up with both. */
+const FIELD_PADDING_LEFT = 16;
+const FIELD_GAP = 10;
 
 /** How many of the top result's posts to show. */
 const PREVIEW_POST_LIMIT = 3;
@@ -345,11 +349,15 @@ const SearchField = memo(function SearchField({
 }) {
   const scheme = theme.isDark ? 'dark' : 'light';
   // No focus state: a re-render at the moment of focus is exactly what can push the field's first
-  // keyboard frame out of the keyboard's own animation. The cursor says the field is active.
+  // keyboard frame out of the keyboard's own animation. The cursor says the field is active. The
+  // icon and placeholder move to the left on focus without one (CenteredSearchInput).
   const content = (
     <>
-      <Feather name="search" size={18} color={theme.colors.text.tertiary} />
-      <TextInput
+      <CenteredSearchInput
+        icon={<Feather name="search" size={18} color={theme.colors.text.tertiary} />}
+        iconSize={18}
+        iconGap={FIELD_GAP}
+        insetLeft={FIELD_PADDING_LEFT}
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
@@ -940,9 +948,9 @@ const styles = StyleSheet.create({
     borderRadius: FIELD_HEIGHT / 2,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingLeft: 16,
+    paddingLeft: FIELD_PADDING_LEFT,
     paddingRight: 12,
-    gap: 10,
+    gap: FIELD_GAP,
   },
   fieldFlat: {
     borderWidth: 1,

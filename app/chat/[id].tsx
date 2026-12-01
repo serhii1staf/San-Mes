@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
-import { View, FlatList, ScrollView, TextInput, Pressable, Platform, StyleSheet, Alert, Animated, ActivityIndicator, Dimensions, Keyboard, InteractionManager, AppState, type ViewToken } from 'react-native';
+import { View, FlatList, ScrollView, Pressable, Platform, StyleSheet, Alert, Animated, ActivityIndicator, Dimensions, Keyboard, InteractionManager, AppState, type ViewToken } from 'react-native';
 import { useReanimatedKeyboardAnimation, useKeyboardHandler } from 'react-native-keyboard-controller';
 import { FlashList, useRecyclingState, type FlashListProps, type FlashListRef } from '@shopify/flash-list';
 import Reanimated, { useAnimatedStyle, interpolate, useSharedValue, withSpring, withTiming, withSequence, withDelay, runOnJS, useAnimatedRef, measure, Easing, FadeInDown, type SharedValue } from 'react-native-reanimated';
@@ -100,6 +100,7 @@ import { CHAT_TAIL_ROWS, readChatDiskSeedRows } from '../../src/utils/chatDiskSe
 import { perfMonitor } from '../../src/services/perfMonitor';
 import { useSettingsStore } from '../../src/store/settingsStore';
 import { useLiquidGlassActive, NativeGlassView, GlassBg } from '../../src/components/ui/LiquidGlass';
+import { CenteredSearchInput } from '../../src/components/ui/CenteredSearchInput';
 import { useScreenCaptureGuard } from '../../src/hooks/useScreenCaptureGuard';
 import { ScreenshotShield } from '../../src/components/ui/ScreenshotShield';
 /**
@@ -121,6 +122,15 @@ const SCREEN_WIDTH = Dimensions.get('window').width;
 const SCREEN_HEIGHT = Dimensions.get('window').height;
 /** How far the pinned-message bar reaches below the header content (bar height, plus its -2 offset). */
 const PINNED_BAR_BAND = 46;
+/** The message-search field's left padding and icon-to-text gap; its centred placeholder uses both. */
+const SEARCH_BAR_INSET = 14;
+const SEARCH_INPUT_GAP = 8;
+/**
+ * How long the search field's placeholder waits after a blur before it slides back to the centre.
+ * `closeSearch` blurs the field, then unmounts the bar after a 50 ms timer and a render of this
+ * screen; the wait keeps the slide from starting in the bar's last frames.
+ */
+const SEARCH_RECENTRE_DELAY_MS = 250;
 
 // Stable FlashList prop objects. The chat screen re-renders frequently
 // (reply/edit banner, keyboard frames, scroll-to-bottom toggle, store
@@ -8082,9 +8092,15 @@ export default function ChatScreen() {
         {searchMode ? (
           <View style={[styles.headerContent, { paddingTop: insets.top }]} pointerEvents="auto">
             {glassActive ? (
-              <NativeGlassView glassStyle="regular" colorScheme={theme.isDark ? 'dark' : 'light'} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', borderRadius: 20, paddingHorizontal: 14, height: 40 }}>
-                <MaterialIcons name="search" size={16} color={theme.colors.text.tertiary} />
-                <TextInput
+              <NativeGlassView glassStyle="regular" colorScheme={theme.isDark ? 'dark' : 'light'} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', borderRadius: 20, paddingHorizontal: SEARCH_BAR_INSET, height: 40 }}>
+                {/* Icon and placeholder centred while the field is blurred and empty (Telegram). It
+                    opens focused, so they start at the left. */}
+                <CenteredSearchInput
+                  icon={<MaterialIcons name="search" size={16} color={theme.colors.text.tertiary} />}
+                  iconSize={16}
+                  iconGap={SEARCH_INPUT_GAP}
+                  insetLeft={SEARCH_BAR_INSET}
+                  recentreDelay={SEARCH_RECENTRE_DELAY_MS}
                   autoFocus
                   value={searchQuery}
                   onChangeText={setSearchQuery}
@@ -8099,9 +8115,13 @@ export default function ChatScreen() {
                 )}
               </NativeGlassView>
             ) : (
-              <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: theme.colors.background.elevated, borderRadius: 20, borderWidth: 1, borderColor: theme.colors.border.light, paddingHorizontal: 14, height: 40 }}>
-                <MaterialIcons name="search" size={16} color={theme.colors.text.tertiary} />
-                <TextInput
+              <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: theme.colors.background.elevated, borderRadius: 20, borderWidth: 1, borderColor: theme.colors.border.light, paddingHorizontal: SEARCH_BAR_INSET, height: 40 }}>
+                <CenteredSearchInput
+                  icon={<MaterialIcons name="search" size={16} color={theme.colors.text.tertiary} />}
+                  iconSize={16}
+                  iconGap={SEARCH_INPUT_GAP}
+                  insetLeft={SEARCH_BAR_INSET}
+                  recentreDelay={SEARCH_RECENTRE_DELAY_MS}
                   autoFocus
                   value={searchQuery}
                   onChangeText={setSearchQuery}
@@ -8789,7 +8809,7 @@ const styles = StyleSheet.create({
   // Android-only and were doing nothing for the reported iOS symptom.
   searchInput: {
     flex: 1,
-    marginLeft: 8,
+    marginLeft: SEARCH_INPUT_GAP,
     fontSize: 15,
     paddingVertical: 0,
   },
