@@ -43,7 +43,10 @@ import { prefetchRecentChatMedia } from '../../src/services/messagesPrefetch';
 import { kvGetJSONSync, kvSetJSON, kvWarm } from '../../src/services/kvStore';
 import { useMiniAppsStore, type MiniApp } from '../../src/store/miniAppsStore';
 import { useChatSettingsStore, GLOBAL_CHAT_SETTINGS_KEY } from '../../src/store/chatSettingsStore';
+import { useShallow } from 'zustand/react/shallow';
 import { triggerHaptic } from '../../src/utils/haptics';
+import { UI_RUNTIME_MAPPERS } from '../../src/utils/workletGuards';
+import { rowEqualIgnoring } from '../../src/utils/listEquality';
 import { useT, t as tStatic, useI18nStore } from '../../src/i18n/store';
 import { Conversation } from '../../src/types';
 import { useTabBarStore } from '../../src/store/tabBarStore';
@@ -305,6 +308,7 @@ function MiniAppsRow({ editMode, selectedIds, editProgress, onToggleSelect }: Mi
   // 120 is comfortably wider than the chip (~74 pt), so it is fully clipped at editProgress === 1.
   // Over-translating costs nothing; under-translating would leave a visible sliver.
   const editFade = useAnimatedStyle(() => {
+    if (restOnJsMount()) return {};
     if (!EDIT_MODE_USED.value) return {};
     return { transform: [{ translateX: editProgress.value * 120 }] };
   });
@@ -707,6 +711,7 @@ function ConversationItemBase({
   const dragStyle = useAnimatedStyle(() => {
     // Reordering exists only in selection mode, and until that has been opened this row has nothing
     // to write; see `EDIT_MODE_USED`.
+    if (restOnJsMount()) return {};
     if (!EDIT_MODE_USED.value) return {};
     const from = dragFrom.value;
     if (from < 0) return { transform: [{ translateY: 0 }] };
@@ -796,7 +801,10 @@ function ConversationItemBase({
   const editShift = useEditShift(editProgress);
   // Fades out whatever must not collide with the reorder handle once the content has slid
   // right. Opacity only, so it costs no layout.
-  const editFade = useAnimatedStyle(() => ({ opacity: 1 - editProgress.value }));
+  const editFade = useAnimatedStyle(() => {
+    if (restOnJsMount()) return { opacity: 1 };
+    return { opacity: 1 - editProgress.value };
+  });
 
   return (
     <Reanimated.View style={[dragStyle, liftedStyle]}>
@@ -970,6 +978,7 @@ const ReorderHandle = React.memo(function ReorderHandle({
   const iconStyle = useAnimatedStyle(() => {
     // Hidden, and no transform written, until selection mode has been used; see `EDIT_MODE_USED`.
     // An opacity alone is a primitive, so it is shallow-equal from run to run and never written.
+    if (restOnJsMount()) return { opacity: 0 };
     if (!EDIT_MODE_USED.value) return { opacity: 0 };
     return {
       opacity: editProgress.value,
@@ -1019,7 +1028,10 @@ const PinMarker = React.memo(function PinMarker({
   editProgress: SharedValue<number>;
   color: string;
 }) {
-  const style = useAnimatedStyle(() => ({ opacity: 1 - editProgress.value }));
+  const style = useAnimatedStyle(() => {
+    if (restOnJsMount()) return { opacity: 1 };
+    return { opacity: 1 - editProgress.value };
+  });
   return (
     <Reanimated.View style={style}>
       {/* TILTED, as asked. MaterialIcons ships exactly one pushpin (`push-pin`) and it is
@@ -1069,6 +1081,7 @@ const RowSeparator = React.memo(function RowSeparator({
   // the hairline aligned with the text column it belongs to throughout the transition.
   // `{}` until selection mode has been used; see `EDIT_MODE_USED`.
   const shiftStyle = useAnimatedStyle(() => {
+    if (restOnJsMount()) return {};
     if (!EDIT_MODE_USED.value) return {};
     return { transform: [{ translateX: editProgress.value * SELECT_COLUMN_WIDTH }] };
   });
@@ -1109,6 +1122,7 @@ const RowSeparator = React.memo(function RowSeparator({
  */
 function useEditShift(editProgress: SharedValue<number>) {
   return useAnimatedStyle(() => {
+    if (restOnJsMount()) return {};
     if (!EDIT_MODE_USED.value) return {};
     return { transform: [{ translateX: editProgress.value * SELECT_COLUMN_WIDTH }] };
   });
@@ -1136,6 +1150,26 @@ function useEditShift(editProgress: SharedValue<number>) {
  * restarted when it flips.
  */
 const EDIT_MODE_USED = makeMutable(false);
+// ── THE ROWS' STYLES DO NOT WAIT FOR THE UI THREAD WHEN THEY MOUNT (Nov 2026) ────────────────────
+//
+// Reanimated 4.1 runs each style worklet once on the JS thread when it is created, to get the view's
+// first style, and every `.value` read in that run is a synchronous call into the UI runtime: the JS
+// thread waits for the UI thread (see `UI_RUNTIME_MAPPERS`). A row has six such styles, so each batch
+// of rows mounting waited on the UI thread about six times per row, on cold start and while scrolling.
+// The chat bubbles fixed the same cost in useMessageGestures (measured at 18-71 ms per batch).
+//
+// Until selection mode has been used, every one of them has a known resting style, so that first JS
+// run returns it without reading anything; the mapper, on the UI runtime, applies the same values.
+// This is the JS-side mirror of `EDIT_MODE_USED`: a plain variable the JS-thread run reads live (the
+// worklets capture it by value for the UI runtime, where the guard never applies). After selection
+// mode has been used the styles run in full, as before, because a row then mounting mid-selection
+// must start shifted, not snap there a frame later.
+let editModeUsedOnJs = false;
+/** True only in a style worklet's first run on the JS thread, before selection mode was ever used. */
+function restOnJsMount(): boolean {
+  'worklet';
+  return UI_RUNTIME_MAPPERS && !globalThis._WORKLET && !editModeUsedOnJs;
+}
 
 // ── `{ borderWidth: 0 }`, NOT `null`, ON THE GLASS SIDE OF THESE STYLES ──────────
 //
@@ -1280,9 +1314,10 @@ const SelectionCheckbox = React.memo(function SelectionCheckbox({
   // commit, compositor motion" shape already used by the bottom session card.
   // The circle rides the row's own slide (see `useEditShiftStyle`), so it only needs to
   // fade — a second translate here would move it relative to the row it belongs to.
-  const circleStyle = useAnimatedStyle(() => ({
-    opacity: editProgress.value,
-  }));
+  const circleStyle = useAnimatedStyle(() => {
+    if (restOnJsMount()) return { opacity: 0 };
+    return { opacity: editProgress.value };
+  });
 
   return (
     <Reanimated.View
@@ -1413,6 +1448,21 @@ const ConversationItem = React.memo(ConversationItemBase, (prev, next) =>
 // What the store selectors return while a chat is open over this tab (see `chatStoreConversations`).
 const UNFOCUSED_LIST: never[] = [];
 const UNFOCUSED_MAP: Record<string, never> = Object.freeze({}) as Record<string, never>;
+// What a selector returns while this tab is not focused, for values the screen must keep showing.
+const BLURRED: unique symbol = Symbol('blurred');
+/** The value `live` had the last time the screen was focused (read from `current()` if never). */
+function useHeldWhileBlurred<T>(live: T | typeof BLURRED, current: () => T): T {
+  const held = useRef<{ v: T } | null>(null);
+  if (live !== BLURRED) held.current = { v: live };
+  else if (held.current === null) held.current = { v: current() };
+  return held.current.v;
+}
+type ChatSettingsState = ReturnType<typeof useChatSettingsStore.getState>;
+function pickChatBuckets(s: ChatSettingsState) {
+  return { archived: s.archived, blocked: s.blocked, deleted: s.deleted, openedAt: s.openedAt, pinned: s.pinned, order: s.order };
+}
+// Rows compared field by field when the list is rebuilt; nothing is ignored.
+const NO_FIELDS: ReadonlySet<string> = new Set();
 
 export default function MessagesScreen() {
   useScreenMountMark('(tabs)/messages');
@@ -1442,7 +1492,10 @@ export default function MessagesScreen() {
   // means the store changes no longer reach this screen at all; on refocus it reads live values.
   const chatStoreConversations = useChatStore((s) => (isFocused ? s.conversations : UNFOCUSED_LIST));
   const entityConversations = useEntityStore((s) => (isFocused ? s.conversations : UNFOCUSED_LIST));
-  const user = useAuthStore((s) => s.user);
+  // Only the id is read here. Selecting the whole `user` re-rendered the screen every time
+  // `restoreSession` wrote a fresh (equal) user object: after each cold start and each return to the
+  // app after 30 minutes.
+  const userId = useAuthStore((s) => s.user?.id);
   const [searchQuery, setSearchQuery] = useState('');
   // Native iOS-26 liquid glass for the category tab chips. iOS-only + opt-in.
   const glassActive = useLiquidGlassActive();
@@ -1487,7 +1540,10 @@ export default function MessagesScreen() {
     // zero initial velocity, so the slide begins where the eye expects it to.
     // The rows start writing their transforms from here on; see `EDIT_MODE_USED`. Set before the
     // spring so every mapper runs once with the flag on and progress still at 0, then animates.
-    if (editMode) EDIT_MODE_USED.value = true;
+    if (editMode) {
+      EDIT_MODE_USED.value = true;
+      editModeUsedOnJs = true;
+    }
     editProgress.value = withSpring(editMode ? 1 : 0, BOTTOM_CHROME_SPRING);
   }, [editMode, editProgress]);
 
@@ -1801,16 +1857,21 @@ export default function MessagesScreen() {
   useEffect(() => {
     if (composeOpen && !composeUsed) setComposeUsed(true);
   }, [composeOpen, composeUsed]);
-  const archived = useChatSettingsStore((s) => s.archived);
-  const blocked = useChatSettingsStore((s) => s.blocked);
-  const deleted = useChatSettingsStore((s) => s.deleted);
-  // Per-chat "last opened" timestamps — folded into the recency sort so a chat
-  // the user just opened floats to the top even with no new message.
-  const openedAt = useChatSettingsStore((s) => s.openedAt);
-  // Pinned chats and the user's manual ordering. Field-level selectors, same as the
-  // buckets above — both are plain arrays whose identity only changes when they do.
-  const pinned = useChatSettingsStore((s) => s.pinned);
-  const chatOrder = useChatSettingsStore((s) => s.order);
+  // The buckets (archived, blocked, deleted), the per-chat "last opened" timestamps folded into the
+  // recency sort, the pins and the user's manual order. One shallow-compared selection, so the
+  // screen re-renders only when one of them changes identity.
+  //
+  // ── HELD WHILE A CHAT IS OPEN OVER THIS TAB ─────────────────────────────────────────────────
+  // On the New Architecture the tab under a pushed chat is not frozen (see `chatStoreConversations`),
+  // and opening a chat writes `openedAt` (`markChatOpened`) while the chat is mounting: the whole list
+  // re-rendered and re-sorted inside the chat's opening frames, and again for every later change.
+  // While unfocused the selector returns a constant and the screen keeps the values it last showed,
+  // so nothing under the chat moves; on refocus it reads the live ones.
+  const chatBuckets = useHeldWhileBlurred(
+    useChatSettingsStore(useShallow((s) => (isFocused ? pickChatBuckets(s) : BLURRED))),
+    () => pickChatBuckets(useChatSettingsStore.getState()),
+  );
+  const { archived, blocked, deleted, openedAt, pinned, order: chatOrder } = chatBuckets;
 
   // True only when EVERY selected chat is already pinned — drives the action bar's
   // Pin/Unpin label. Declared here rather than with the other selection derivations
@@ -1951,14 +2012,14 @@ export default function MessagesScreen() {
   // navigation transition so the AsyncStorage throttle read + network request
   // never compete with the open animation on weak devices.
   useEffect(() => {
-    if (!user?.id) return;
+    if (!userId) return;
     const handle = InteractionManager.runAfterInteractions(() => {
-      syncConversations(user.id);
+      syncConversations(userId);
       // Sync profiles too so verified badges / widgets resolve for chat participants.
       syncProfiles();
     });
     return () => handle.cancel();
-  }, [user?.id]);
+  }, [userId]);
 
   // Background-refresh conversations whenever the tab regains focus, so a
   // conversation created since the last view (e.g. a brand-new chat started
@@ -2054,7 +2115,10 @@ export default function MessagesScreen() {
   // Per-conversation unread counts. This is the data the row badge never had: the badge markup has
   // always been there, but rows were built with unreadCount: 0 hardcoded and the Worker has no
   // read-state concept at all, so item.unreadCount > 0 was tested against a constant zero.
-  const unreadCounts = useChatUnread((s) => s.counts);
+  // Constant while unfocused, like the lists above: opening a chat clears its count after the slide,
+  // and that re-rendered this whole screen under the chat. `conversations` returns its frozen rows
+  // while unfocused, so the constant never reaches a row.
+  const unreadCounts = useChatUnread((s) => (isFocused ? s.counts : UNFOCUSED_MAP));
   const reconcileUnread = useChatUnread((s) => s.reconcile);
   const previewFreezeRef = useRef<Map<string, { text: string; at: string; hasImage: boolean; senderId?: string }> | null>(null);
   const previewByConv = useMemo(() => {
@@ -2108,8 +2172,23 @@ export default function MessagesScreen() {
   // updating underneath; on refocus the memo recomputes fresh, so the list is
   // correct the first frame it is visible again.
   const conversationsFreezeRef = useRef<Conversation[] | null>(null);
+  // ── A ROW THAT DID NOT CHANGE KEEPS ITS OBJECT (Nov 2026) ───────────────────────────────────────
+  // Every pass below rebuilt every row object, so one unread bump or realtime ping handed the list
+  // all-new items and every mounted cell re-rendered (FlatList's cell is a PureComponent keyed on the
+  // item's identity), just to have `ConversationItem`'s comparator bail out. A rebuilt row equal to
+  // the previous one, field by field, is now that previous object, and a pass where nothing changed
+  // returns the previous array, so the downstream memos and the list skip as well.
+  const rowCacheRef = useRef<Map<string, Conversation>>(new Map());
   const conversations: Conversation[] = useMemo(() => {
     if (!isFocused && conversationsFreezeRef.current) return conversationsFreezeRef.current;
+    const prevRows = rowCacheRef.current;
+    const nextRows = new Map<string, Conversation>();
+    const keep = (row: Conversation): Conversation => {
+      const prev = prevRows.get(row.id);
+      const out = prev && rowEqualIgnoring(prev, row, NO_FIELDS) ? prev : row;
+      nextRows.set(row.id, out);
+      return out;
+    };
     const result: Conversation[] = (() => {
     if (entityConversations.length > 0) {
       const profiles = useEntityStore.getState().profiles;
@@ -2122,7 +2201,7 @@ export default function MessagesScreen() {
         const local = previewByConv.get(c.id);
         const storedAt = c.lastMessageAt || '';
         const useLocal = !!local && (!storedAt || local.at >= storedAt);
-        return {
+        return keep({
           id: c.id,
           participantId: c.participantId,
           participantName: c.participantName,
@@ -2164,11 +2243,15 @@ export default function MessagesScreen() {
           serverUnread: (c as any).serverUnread,
           unreadCount: unreadCounts[c.id] || 0,
           isOnline: false,
-        };
+        });
       });
     }
     return chatStoreConversations;
     })();
+    rowCacheRef.current = nextRows;
+    // Nothing changed at all: the same array, so nothing downstream recomputes.
+    const before = conversationsFreezeRef.current;
+    if (before && before.length === result.length && result.every((row, i) => row === before[i])) return before;
     conversationsFreezeRef.current = result;
     return result;
   }, [entityConversations, chatStoreConversations, previewByConv, unreadCounts, isFocused]);
@@ -2209,10 +2292,10 @@ export default function MessagesScreen() {
   useEffect(() => {
     if (conversations.length === 0) return;
     const handle = InteractionManager.runAfterInteractions(() => {
-      reconcileUnread(conversations, user?.id);
+      reconcileUnread(conversations, userId);
     });
     return () => handle.cancel();
-  }, [conversations, user?.id, reconcileUnread]);
+  }, [conversations, userId, reconcileUnread]);
 
   // ─── Bucket filter (openedAt-INDEPENDENT) ─────────────────────────────────
   // Each chat belongs to exactly one bucket. The "apps" tab shows no chats.

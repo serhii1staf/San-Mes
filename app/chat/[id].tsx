@@ -101,6 +101,19 @@ import { useSettingsStore } from '../../src/store/settingsStore';
 import { useLiquidGlassActive, NativeGlassView, GlassBg } from '../../src/components/ui/LiquidGlass';
 import { useScreenCaptureGuard } from '../../src/hooks/useScreenCaptureGuard';
 import { ScreenshotShield } from '../../src/components/ui/ScreenshotShield';
+/**
+ * Clears the unread count of each distinct id once. The route id and the conversation id are the same
+ * for every chat opened from the list, and clearing twice wrote both unread maps to disk twice and
+ * synced the icon badge twice, on the frames the chat opens and closes.
+ */
+function clearUnreadOnce(ids: (string | undefined | null)[]): void {
+  const seen = new Set<string>();
+  for (const cid of ids) {
+    if (!cid || seen.has(cid)) continue;
+    seen.add(cid);
+    useChatUnread.getState().clear(cid);
+  }
+}
 
 const REPLY_THRESHOLD = 60;
 const SCREEN_WIDTH = Dimensions.get('window').width;
@@ -2366,7 +2379,7 @@ export default function ChatScreen() {
       if (next === 'active') {
         setActiveThread('chat', ids);
         try {
-          for (const cid of ids) if (cid) useChatUnread.getState().clear(cid);
+          clearUnreadOnce(ids);
         } catch {}
         // Re-foregrounding into an open chat reads whatever arrived while away. Only after a real
         // absence: an iOS `inactive` blip never left the screen, and a short app switch kept the
@@ -2390,7 +2403,7 @@ export default function ChatScreen() {
       // Stamping the watermark on the way out fixes it at the source: everything up to the moment
       // you left is read, including whatever you just sent. Which is also simply true.
       try {
-        for (const cid of ids) if (cid) useChatUnread.getState().clear(cid);
+        clearUnreadOnce(ids);
       } catch {}
       // THE MOST IMPORTANT OF THE THREE, and the reason the service throttles with a TRAILING send
       // rather than debouncing.
@@ -2413,7 +2426,7 @@ export default function ChatScreen() {
     if (!transitionSettled) return;
     if (!conversationId && !id) return;
     try {
-      for (const cid of [conversationId, id]) if (cid) useChatUnread.getState().clear(cid);
+      clearUnreadOnce([conversationId, id]);
     } catch {}
     if (convIdSettled) markConversationRead(conversationId, newestPeerMessageKey(conversationId));
   }, [transitionSettled, conversationId, id, convIdSettled]);
