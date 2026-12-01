@@ -15,6 +15,10 @@
 // Everything runs on the UI thread (RNGH gesture callbacks + Reanimated shared
 // values/worklets); `runOnJS` is used at most once per gesture phase (never per
 // frame) for haptics, the parent scroll-lock, and the reply/menu callbacks.
+//
+// A bubble mounted while the chat's push animation runs does not call this hook
+// until the push ends; it is drawn without these layers meanwhile
+// (`RestingBubbleFrame` in app/chat/[id].tsx).
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Gesture } from 'react-native-gesture-handler';
