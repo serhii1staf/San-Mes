@@ -27,8 +27,7 @@ import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useIsFocused } from '@react-navigation/native';
 import Reanimated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
-import type { ActionMenuAnchor } from '../ui/ActionMenu';
-import { ProfilePostMenu } from './ProfilePostMenu';
+import { ProfilePostMenu, type ProfileMenuTarget } from './ProfilePostMenu';
 import { router } from 'expo-router';
 import { useTheme } from '../../theme';
 import { Text } from '../ui/Text';
@@ -53,7 +52,11 @@ import {
   useProfilePosts,
   useProfileReplies,
   type ProfilePost,
+  type ProfileReply,
 } from '../../services/profilePosts';
+
+/** Where an item was held, in window coordinates: its menu opens from there (BlobMenu.tsx). */
+type HeldPoint = { x: number; y: number };
 
 type TabKey = 'posts' | 'media' | 'replies';
 const TAB_KEYS: TabKey[] = ['posts', 'media', 'replies'];
@@ -530,7 +533,7 @@ const PostsPane = memo(function PostsPane({
   authorEmoji: string;
   authorVerified?: boolean;
   authorBadge?: string | null;
-  onLongPressPost: (p: ProfilePost, anchor: ActionMenuAnchor | null) => void;
+  onLongPressPost: (p: ProfilePost, point: HeldPoint) => void;
 }) {
   const theme = useTheme();
   const t = useT();
@@ -585,15 +588,23 @@ const PostsPane = memo(function PostsPane({
   );
 });
 
-const MediaPane = memo(function MediaPane({ reveal, posts, loading, ready }: { reveal: Reveal; posts: ProfilePost[]; loading: boolean; ready: boolean }) {
+const MediaPane = memo(function MediaPane({
+  reveal, posts, loading, ready, onLongPressMedia,
+}: {
+  reveal: Reveal;
+  posts: ProfilePost[];
+  loading: boolean;
+  ready: boolean;
+  onLongPressMedia: (post: ProfilePost, url: string, point: HeldPoint) => void;
+}) {
   const theme = useTheme();
   const t = useT();
   const { width } = useWindowDimensions();
   const media = useMemo(() => {
-    const out: { url: string; postId: string }[] = [];
+    const out: { url: string; post: ProfilePost }[] = [];
     for (const p of posts) {
       for (const u of parseImageUrls(p.image_url)) {
-        if (!isAnimated(u)) out.push({ url: u, postId: p.id });
+        if (!isAnimated(u)) out.push({ url: u, post: p });
       }
     }
     return out;
@@ -606,7 +617,13 @@ const MediaPane = memo(function MediaPane({ reveal, posts, loading, ready }: { r
   return (
     <View style={styles.mediaGrid}>
       {media.slice(0, shown).map((m) => (
-        <Pressable key={m.url} onPress={() => openPost(m.postId)} style={[styles.mediaCell, { width: cell, height: cell, backgroundColor: theme.colors.background.elevated }]}>
+        <Pressable
+          key={m.url}
+          onPress={() => openPost(m.post.id)}
+          onLongPress={(e) => onLongPressMedia(m.post, m.url, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+          delayLongPress={400}
+          style={[styles.mediaCell, { width: cell, height: cell, backgroundColor: theme.colors.background.elevated }]}
+        >
           {/* The display width, not twice it: `proxiedImageUrl` doubles for density itself, so
               `cell * 2` asked for four times the cell's width (and 16x its pixels) in the URL. */}
           <CachedImage uri={m.url} style={{ width: cell, height: cell }} resizeMode="cover" proxyWidth={cell} />
@@ -620,7 +637,13 @@ const MediaPane = memo(function MediaPane({ reveal, posts, loading, ready }: { r
  * Built the first time «Ответы» is opened, which is also when its request is made. A fan of cards
  * (ReplyFan.tsx) that mounts five of them at most, so it needs no gradual reveal like the lists above.
  */
-const RepliesPane = memo(function RepliesPane({ profileId, active }: { profileId: string; active: boolean }) {
+const RepliesPane = memo(function RepliesPane({
+  profileId, active, onLongPressReply,
+}: {
+  profileId: string;
+  active: boolean;
+  onLongPressReply: (reply: ProfileReply, text: string, point: HeldPoint) => void;
+}) {
   const theme = useTheme();
   const t = useT();
   const { replies, loading } = useProfileReplies(profileId);
@@ -628,9 +651,17 @@ const RepliesPane = memo(function RepliesPane({ profileId, active }: { profileId
     () => replies.map((r) => ({ id: r.id, postId: r.post_id, ...readReply(r.content) })),
     [replies],
   );
+  const repliesRef = useRef(replies);
+  useLayoutEffect(() => {
+    repliesRef.current = replies;
+  }, [replies]);
+  const onHold = useCallback((card: ReplyFanCard, point: HeldPoint) => {
+    const reply = repliesRef.current.find((r) => r.id === card.id);
+    if (reply) onLongPressReply(reply, card.gif ? '' : card.body, point);
+  }, [onLongPressReply]);
   if (loading && replies.length === 0) return <ActivityIndicator style={{ marginTop: 28 }} color={theme.colors.text.tertiary} />;
   if (replies.length === 0) return <Empty icon="message-square" text={t('profile.replies_empty')} />;
-  return <ReplyFan cards={cards} onOpen={openPost} playing={active} />;
+  return <ReplyFan cards={cards} onOpen={openPost} onHold={onHold} playing={active} />;
 });
 
 export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profileId: string; isOwn: boolean; author: ProfileAuthor; sticky?: ProfileStickyTabs }) {
@@ -673,10 +704,8 @@ export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profi
     setStripY((prev) => (prev !== null && Math.abs(prev - y) < 0.5 ? prev : y));
     reveal.setWrapY(y);
   }, [reveal]);
-  // The strip's own height, for the post menu's visible band. A ref: read only when a menu opens.
-  const stripHRef = useRef(48);
+  // The strip's own height, for where the panes end (see `createReveal`).
   const onStripLayout = useCallback((e: LayoutChangeEvent) => {
-    stripHRef.current = e.nativeEvent.layout.height;
     reveal.setStripH(e.nativeEvent.layout.height);
   }, [reveal]);
   const scrollY = sticky?.scrollY;
@@ -705,12 +734,20 @@ export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profi
   const blocked = useIsBlocked(isOwn ? '' : profileId);
   const { posts, loading } = useProfilePosts(blocked ? undefined : profileId);
 
-  // Every post gets the long-press menu: own posts for copy / share / delete, everyone else's for
-  // copy / share / report / block (report and block are required on UGC by App Review 1.2).
-  const [menuFor, setMenuFor] = useState<{ post: ProfilePost; anchor: ActionMenuAnchor | null } | null>(null);
-  const onLongPressPost = useCallback((p: ProfilePost, anchor: ActionMenuAnchor | null) => {
+  // Every post, photo and reply gets the long-press menu (ProfilePostMenu.tsx): own ones to edit or
+  // delete, everyone else's with report and block (required on UGC by App Review 1.2).
+  const [menuFor, setMenuFor] = useState<{ target: ProfileMenuTarget; origin: HeldPoint } | null>(null);
+  const onLongPressPost = useCallback((p: ProfilePost, point: HeldPoint) => {
     triggerHaptic('medium');
-    setMenuFor({ post: p, anchor });
+    setMenuFor({ target: { kind: 'post', post: p }, origin: point });
+  }, []);
+  const onLongPressMedia = useCallback((p: ProfilePost, url: string, point: HeldPoint) => {
+    triggerHaptic('medium');
+    setMenuFor({ target: { kind: 'media', post: p, url }, origin: point });
+  }, []);
+  const onLongPressReply = useCallback((reply: ProfileReply, text: string, point: HeldPoint) => {
+    triggerHaptic('medium');
+    setMenuFor({ target: { kind: 'reply', reply, text }, origin: point });
   }, []);
   const closeMenu = useCallback(() => setMenuFor(null), []);
 
@@ -756,31 +793,24 @@ export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profi
         </Pane>
         {opened.media ? (
           <Pane active={tab === 'media'} onLayout={reveal.onPaneLayout.media}>
-            <MediaPane reveal={reveal} posts={posts} loading={loading} ready={settled} />
+            <MediaPane reveal={reveal} posts={posts} loading={loading} ready={settled} onLongPressMedia={onLongPressMedia} />
           </Pane>
         ) : null}
         {opened.replies ? (
           <Pane active={tab === 'replies'} onLayout={reveal.onPaneLayout.replies}>
-            <RepliesPane profileId={profileId} active={tab === 'replies'} />
+            <RepliesPane profileId={profileId} active={tab === 'replies'} onLongPressReply={onLongPressReply} />
           </Pane>
         ) : null}
       </View>
 
       {menuFor ? (
         <ProfilePostMenu
-          post={menuFor.post}
-          anchor={menuFor.anchor}
+          target={menuFor.target}
+          origin={menuFor.origin}
           isOwn={isOwn}
+          profileId={profileId}
           authorName={author.name}
           onClose={closeMenu}
-          // A card scrolled partly under the pinned tabs (or the tab bar) must not light them up
-          // through the menu's cut-out. Cards never sit above the strip, so its pinned position is
-          // the top of the band whether or not it is pinned right now.
-          visibleBounds={
-            sticky
-              ? { top: stickyTop + stripHRef.current, bottom: winHeight - (sticky.chromeBottom ?? 0) }
-              : undefined
-          }
         />
       ) : null}
     </View>
