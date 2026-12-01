@@ -64,6 +64,9 @@ export default function UserProfileScreen() {
   const [diskProfile, setDiskProfile] = useState<any>(() => (cachedProfile || !profileId ? null : getCachedProfileSync(profileId)));
   const [isLoading, setIsLoading] = useState(!cachedProfile && !diskProfile);
   const [showMenu, setShowMenu] = useState(false);
+  // The "More" sheet is built on its first tap, not with the profile; kept afterwards, so it closes
+  // with its own animation as before.
+  const [menuMounted, setMenuMounted] = useState(false);
 
   useEffect(() => {
     if (!profileId) return;
@@ -177,7 +180,7 @@ export default function UserProfileScreen() {
         anim={anim}
         glassActive={glassActive}
         left={{ icon: 'chevron-left', label: t('common.back'), onPress: back }}
-        right={isOwnProfile ? undefined : { icon: 'more-horizontal', label: t('profile.more', 'Ещё'), onPress: () => { triggerHaptic('light'); setShowMenu(true); } }}
+        right={isOwnProfile ? undefined : { icon: 'more-horizontal', label: t('profile.more', 'Ещё'), onPress: () => { triggerHaptic('light'); setMenuMounted(true); setShowMenu(true); } }}
       />
       <Animated.ScrollView
         onScroll={anim.onScroll}
@@ -223,13 +226,13 @@ export default function UserProfileScreen() {
           profileId={profileId}
           isOwn={isOwnProfile}
           author={{ name: profile.display_name || profile.username || '', emoji: profile.emoji || '😊', verified: !!profile.is_verified, badge: profile.badge }}
-          sticky={{ scrollY: anim.scrollY, rest: anim.rest, top: insets.top + 6, bottomPad: insets.bottom + 32 }}
+          sticky={{ scrollY: anim.scrollY, rest: anim.rest, reach: anim.reach, top: insets.top + 6, bottomPad: insets.bottom + 32 }}
         />
       </Animated.ScrollView>
       {/* The hand that pulls the header up as the page scrolls; a layer of the screen, not of the card. */}
       <ProfileHand topInset={insets.top} scrollY={anim.scrollY} marks={anim.marks} />
 
-      {!isOwnProfile ? <ProfileMenuModal visible={showMenu} profile={menuTarget} onClose={closeMenu} /> : null}
+      {!isOwnProfile && menuMounted ? <ProfileMenuModal visible={showMenu} profile={menuTarget} onClose={closeMenu} /> : null}
       <ScreenshotShield visible={screenshotDetected} />
     </View>,
   );

@@ -46,6 +46,13 @@ export default function ProfileScreen() {
   const screenFocused = useIsFocused();
   const anim = useProfileScrollAnim();
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
+  // The switcher is built on the first tap of the avatar, not with the profile, which never shows it on
+  // open. Kept afterwards: its slide-out runs before `onClose` hides it, as before.
+  const [accountSwitcherMounted, setAccountSwitcherMounted] = useState(false);
+  const openAccountSwitcher = useCallback(() => {
+    setAccountSwitcherMounted(true);
+    setShowAccountSwitcher(true);
+  }, []);
 
   const { screenshotDetected } = useScreenCaptureGuard(!!(user as any)?.screenshots_disabled, 'own-profile');
 
@@ -105,7 +112,7 @@ export default function ProfileScreen() {
           bannerUrl={bannerUrl}
           bannerTransform={bannerTransform}
           animate={screenFocused}
-          onAvatarPress={() => setShowAccountSwitcher(true)}
+          onAvatarPress={openAccountSwitcher}
           actions={
             <>
               <ProfileActionPill glassActive={glassActive} accent onPress={() => router.push('/profile/edit')}>
@@ -121,13 +128,13 @@ export default function ProfileScreen() {
           profileId={user.id}
           isOwn
           author={{ name: user.displayName || user.username || '', emoji: user.emoji || '😊', verified: !!user.is_verified, badge: user.badge }}
-          sticky={{ scrollY: anim.scrollY, rest: anim.rest, top: insets.top + 6, bottomPad: getTabBarHeight(insets.bottom) + 28, chromeBottom: getTabBarHeight(insets.bottom) }}
+          sticky={{ scrollY: anim.scrollY, rest: anim.rest, reach: anim.reach, top: insets.top + 6, bottomPad: getTabBarHeight(insets.bottom) + 28, chromeBottom: getTabBarHeight(insets.bottom) }}
         />
       </Animated.ScrollView>
       {/* The hand that pulls the header up as the page scrolls; a layer of the screen, not of the card. */}
       <ProfileHand topInset={insets.top} scrollY={anim.scrollY} marks={anim.marks} />
 
-      <AccountSwitcher visible={showAccountSwitcher} onClose={() => setShowAccountSwitcher(false)} />
+      {accountSwitcherMounted ? <AccountSwitcher visible={showAccountSwitcher} onClose={() => setShowAccountSwitcher(false)} /> : null}
       <ScreenshotShield visible={screenshotDetected} />
     </View>
   );

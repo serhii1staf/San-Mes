@@ -34,6 +34,7 @@ import { NativeGlassView } from '../ui/LiquidGlass';
 import { LinkedText } from '../ui/LinkedText';
 import { ProfileLinkBubbles } from './ProfileLinkBubbles';
 import { createScrollRest, useRestFlag } from './scrollRest';
+import { createScrollReach } from './scrollReach';
 import { avatarGeometry, createHandMarks } from './profileHandMath';
 import type { BannerTransform } from '../../utils/bannerTransform';
 import { compareIso } from '../../utils/compareIso';
@@ -78,16 +79,19 @@ export function useProfileScrollAnim() {
   return useMemo(() => {
     // The resting offset, for pausing what has been scrolled away. See scrollRest.ts.
     const { rest, onRest } = createScrollRest();
+    // The live offset, for the tabs to render more posts before the reader reaches them. See scrollReach.ts.
+    const { reach, onScroll: onReach } = createScrollReach();
     return {
       scrollY,
       // Where the name and the buttons sit on the page, reported once by the header card, for the hand
       // that pulls them up (ProfileHand).
       marks: createHandMarks(),
-      onScroll: Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true }),
+      onScroll: Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true, listener: onReach }),
       // Both: a drag released without a fling ends with `onScrollEndDrag` alone on iOS.
       onScrollEndDrag: onRest,
       onMomentumScrollEnd: onRest,
       rest,
+      reach,
       headerOpacity: scrollY.interpolate({ inputRange: [0, 36, 210], outputRange: [0, 0, 1], extrapolate: 'clamp' }),
       leftTranslateX: scrollY.interpolate({ inputRange: [0, 180, 250], outputRange: [0, 0, -60], extrapolate: 'clamp' }),
       rightTranslateX: scrollY.interpolate({ inputRange: [0, 180, 250], outputRange: [0, 0, 60], extrapolate: 'clamp' }),

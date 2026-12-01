@@ -8,9 +8,10 @@
  * component: the profile screens are guarded to stay list-free. What keeps a profile cheap is WHEN
  * things mount, not the list type:
  *
- *   • Opening. Only the first few cards are built in the push commit; the rest are added a few per
- *     frame once the push animation has finished (`useTransitionSettled`, not
- *     `runAfterInteractions`, which fires in the middle of a native-stack push).
+ *   • Opening. Only the first few cards are built in the push commit; more are added once the push
+ *     animation has finished (`useTransitionSettled`, not `runAfterInteractions`, which fires in the
+ *     middle of a native-stack push), and only as the reader nears the end of those rendered (see
+ *     "MORE AS THE READER NEARS THE END").
  *   • Switching tabs. Each pane is built the first time its tab is opened and then kept. Switching
  *     only flips which pane is in the layout. It used to unmount the pane that was left and mount
  *     the other one from scratch, all thirty cards in one commit on every tap, which is the frame
@@ -20,7 +21,7 @@
  * made transparent and untouchable. Not `display: 'none'`: Fabric drops the native views of a
  * hidden subtree, so every switch would rebuild them anyway.
  */
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing as RNEasing, Pressable, StyleSheet, View, useWindowDimensions, ActivityIndicator, type LayoutChangeEvent } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -50,6 +51,7 @@ import { useTransitionSettled } from '../../hooks/useTransitionSettled';
 import { useAmbientMotionAllowed } from '../../hooks/useAmbientMotionAllowed';
 import { ProfilePostCard } from './ProfilePostCard';
 import { useRestFlag, type ScrollRest } from './scrollRest';
+import type { ScrollReach } from './scrollReach';
 import { UI_RUNTIME_MAPPERS } from '../../utils/workletGuards';
 import {
   useProfilePosts,
@@ -76,24 +78,6 @@ function openPost(id: string) {
 }
 
 /**
- * How many of `total` items to render: the first `first` at once, then `step` more per frame once
- * `ready` (the screen's push animation is over).
- *
- * The first batch is a screenful, so a cached profile is complete in its very first frame (an
- * empty page filling in waves read as "the data reloads every time"). Only cards below the fold
- * are added progressively, where nobody sees them arrive.
- */
-function useProgressiveCount(total: number, ready: boolean, first: number, step: number): number {
-  const [count, setCount] = useState(first);
-  useEffect(() => {
-    if (!ready || count >= total) return;
-    const raf = requestAnimationFrame(() => setCount((c) => Math.min(total, c + step)));
-    return () => cancelAnimationFrame(raf);
-  }, [ready, count, total, step]);
-  return Math.min(count, total);
-}
-
-/**
  * Pins the tab strip under the status bar once the header has scrolled away.
  *
  * `top` is where the strip stops, from the top of the screen; `bottomPad` is the padding the screen
@@ -103,6 +87,8 @@ export interface ProfileStickyTabs {
   scrollY: Animated.Value;
   /** Where the scroll last came to rest, for pausing the compose row's ticker once it is scrolled away. */
   rest?: ScrollRest;
+  /** The live scroll position, for rendering more of a pane as the reader nears its end. */
+  reach?: ScrollReach;
   top: number;
   bottomPad: number;
   /** Height of what floats over the bottom of the screen (the tab bar on the own profile), or 0. */
@@ -493,11 +479,169 @@ function Empty({ icon, text }: { icon: React.ComponentProps<typeof Feather>['nam
   );
 }
 
+// ── MORE AS THE READER NEARS THE END, NEVER EVERY FRAME (Nov 2026) ──────────────────────────────
+//
+// Reported: opening a profile drops frames (60 → 52 fps). Profiled on the Android emulator (first open
+// of the own profile, about 2.2 s of JS after the tap): after the first commit the posts were added
+// three per animation frame until the page of 30 was complete, about nine more commits in a row, each
+// laying out the longer page again; more than half of that time was inside Fabric's commit
+// (`completeRoot`). The header fills most of the first screen, so one or two posts are on screen.
+//
+// A pane now renders its first batch at once, and more only when they are about to be needed:
+//   • at rest, when its rendered items end less than half a screen below the viewport (a short header
+//     or a tall screen on open, a tab selected while scrolled down, a reload). What is missing is
+//     added in one go, sized from the items already laid out;
+//   • while scrolling, when they end less than a screen below it: one batch of about a screen, early
+//     enough to be there before the reader is (cards seen arriving read as the page reloading).
+// The position comes from the screen's scroll event (scrollReach.ts), where the items end from the
+// panes' own layout. A pane grows again only once the layout of its last batch has come back, and
+// only if that still falls short, so growth follows the reader instead of running on every frame.
+// The page's minimum height (see "Sticky strip") does not depend on how many items are rendered, so
+// the tabs still pin under a short first batch.
+const FILL_AHEAD = 0.5;
+const SCROLL_AHEAD = 1;
+
+/** What a pane with more to show hands to the page (see `createReveal`). */
+interface RevealTarget {
+  shown: number;
+  total: number;
+  /** Items per row (the media grid has 3), and the height above the first row (the compose row). */
+  perRow: number;
+  lead: number;
+  /** Items added when scrolling reaches the trigger. */
+  step: number;
+  grow: (n: number) => void;
+}
+
+type Reveal = ReturnType<typeof createReveal>;
+
+/**
+ * Decides when the selected pane renders more. One per ProfileContentTabs: plain mutable state,
+ * written from layout events, effects and the scroll listener, never during render.
+ */
+function createReveal(reach: ScrollReach | undefined, viewport: number) {
+  let active: TabKey = 'posts';
+  let fallbackViewport = viewport;
+  let wrapY: number | null = null;
+  let stripH = 48;
+  // Each pane's rendered count, and its height from its last layout with the count it was laid out for.
+  const shownOf: Partial<Record<TabKey, number>> = {};
+  const measured: Partial<Record<TabKey, { height: number; shown: number }>> = {};
+  const targets: Partial<Record<TabKey, RevealTarget>> = {};
+  // Asked to grow and not rendered again yet: no second batch from the same numbers.
+  const growing = new Set<TabKey>();
+
+  const grow = (tab: TabKey, t: RevealTarget, n: number) => {
+    const add = Math.min(n, t.total - t.shown);
+    if (add <= 0) return;
+    growing.add(tab);
+    t.grow(add);
+  };
+
+  const check = () => {
+    reach?.disarm();
+    const tab = active;
+    const t = targets[tab];
+    if (!t || growing.has(tab)) return;
+    if (!reach) {
+      // No scroll position (a page without the sticky strip): the rest in one batch.
+      grow(tab, t, t.total);
+      return;
+    }
+    const m = measured[tab];
+    const rows = Math.ceil(t.shown / t.perRow);
+    // Only from the layout of what is rendered now: a pane that has just grown waits for its own.
+    // Rows, not items: a grid that gains cells in its last row keeps its height and sends no layout.
+    if (wrapY === null || !m || Math.ceil(m.shown / t.perRow) !== rows) return;
+    const vh = reach.viewport() || fallbackViewport;
+    const end = wrapY + stripH + PANES_TOP + m.height;
+    const ahead = end - (reach.offset() + vh);
+    if (ahead < vh * FILL_AHEAD) {
+      const rowH = Math.max(1, (m.height - t.lead) / Math.max(1, rows));
+      // Half a row spare: the next items may be shorter than these.
+      const more = Math.ceil((vh * FILL_AHEAD - ahead) / rowH + 0.5);
+      grow(tab, t, (rows + more) * t.perRow - t.shown);
+      return;
+    }
+    reach.arm(end - vh * SCROLL_AHEAD, () => {
+      if (targets[active] === t) grow(active, t, t.step);
+    });
+  };
+
+  const onLayoutOf = (tab: TabKey) => (e: LayoutChangeEvent) => {
+    measured[tab] = { height: e.nativeEvent.layout.height, shown: shownOf[tab] ?? -1 };
+    if (tab === active) check();
+  };
+  const onPaneLayout: Record<TabKey, (e: LayoutChangeEvent) => void> = {
+    posts: onLayoutOf('posts'),
+    media: onLayoutOf('media'),
+    replies: onLayoutOf('replies'),
+  };
+
+  return {
+    check,
+    onPaneLayout,
+    setActive: (tab: TabKey) => {
+      active = tab;
+    },
+    setViewport: (h: number) => {
+      fallbackViewport = h;
+    },
+    setStripH: (h: number) => {
+      stripH = h;
+    },
+    setWrapY: (y: number) => {
+      if (y === wrapY) return;
+      wrapY = y;
+      check();
+    },
+    /** From a layout effect, so the pane's next layout event is credited to the count it was laid out for. */
+    setShown: (tab: TabKey, n: number) => {
+      shownOf[tab] = n;
+    },
+    attach: (tab: TabKey, t: RevealTarget) => {
+      targets[tab] = t;
+      growing.delete(tab);
+      if (tab === active) check();
+      return () => {
+        if (targets[tab] !== t) return;
+        delete targets[tab];
+        growing.delete(tab);
+        if (tab === active) reach?.disarm();
+      };
+    },
+  };
+}
+
+/**
+ * How many of `total` items a pane renders: `first` at once, then more when the page asks for them
+ * (`createReveal`), once `ready` (the screen's push animation is over).
+ *
+ * The first batch is a screenful, so a cached profile is complete in its very first frame (an empty
+ * page filling in waves read as "the data reloads every time"). Only cards below the fold are added
+ * later, where nobody sees them arrive.
+ */
+function useRevealCount(reveal: Reveal, tab: TabKey, total: number, ready: boolean, first: number, step: number, perRow = 1, lead = 0): number {
+  const [count, setCount] = useState(first);
+  const shown = Math.min(count, total);
+  useLayoutEffect(() => {
+    reveal.setShown(tab, shown);
+  }, [reveal, tab, shown]);
+  const hasMore = ready && shown < total;
+  useEffect(() => {
+    if (!hasMore) return;
+    return reveal.attach(tab, { shown, total, perRow, lead, step, grow: (n) => setCount((c) => Math.min(c, total) + n) });
+  }, [hasMore, reveal, tab, shown, total, perRow, lead, step]);
+  return shown;
+}
+
 /** A kept-alive tab page: in the layout while its tab is selected, transparent and inert otherwise. */
-function Pane({ active, children }: { active: boolean; children: React.ReactNode }) {
+function Pane({ active, onLayout, children }: { active: boolean; onLayout: (e: LayoutChangeEvent) => void; children: React.ReactNode }) {
   return (
     <View
       style={active ? null : styles.paneHidden}
+      // Its height is where its items end, for `createReveal`; hidden panes keep reporting theirs.
+      onLayout={onLayout}
       pointerEvents={active ? 'auto' : 'none'}
       accessibilityElementsHidden={!active}
       importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
@@ -508,8 +652,9 @@ function Pane({ active, children }: { active: boolean; children: React.ReactNode
 }
 
 const PostsPane = memo(function PostsPane({
-  posts, loading, isOwn, tickerOn, ready, authorName, authorEmoji, authorVerified, authorBadge, onLongPressPost,
+  reveal, posts, loading, isOwn, tickerOn, ready, authorName, authorEmoji, authorVerified, authorBadge, onLongPressPost,
 }: {
+  reveal: Reveal;
   posts: ProfilePost[];
   loading: boolean;
   isOwn: boolean;
@@ -525,10 +670,11 @@ const PostsPane = memo(function PostsPane({
   const theme = useTheme();
   const t = useT();
   const postEmoji = useProfileAppearanceStore((s) => s.postEmoji);
-  // Three cards per frame after the first four. One per frame (tried in Nov 2026) filled a long page
-  // so slowly that scrolling down soon after opening showed the cards arriving, which read as the
-  // page reloading.
-  const shown = useProgressiveCount(posts.length, ready, 4, 3);
+  // Four cards at once: with the header, about a screen and a half on a phone (under a short header or
+  // on a taller screen the page adds what is missing). Then eight at a time as the reader nears the
+  // end. They were added three per frame until all thirty were there, which was the frame drop on open
+  // (see "MORE AS THE READER NEARS THE END"). The lead is the compose row and its 12 pt margin.
+  const shown = useRevealCount(reveal, 'posts', posts.length, ready, 4, 8, 1, isOwn ? COMPOSE_ROW_H + 12 : 0);
   const hairline = theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)';
   const onPressPost = useCallback((p: ProfilePost) => openPost(p.id), []);
   const compose = useCallback(() => {
@@ -574,7 +720,7 @@ const PostsPane = memo(function PostsPane({
   );
 });
 
-const MediaPane = memo(function MediaPane({ posts, loading, ready }: { posts: ProfilePost[]; loading: boolean; ready: boolean }) {
+const MediaPane = memo(function MediaPane({ reveal, posts, loading, ready }: { reveal: Reveal; posts: ProfilePost[]; loading: boolean; ready: boolean }) {
   const theme = useTheme();
   const t = useT();
   const { width } = useWindowDimensions();
@@ -587,7 +733,8 @@ const MediaPane = memo(function MediaPane({ posts, loading, ready }: { posts: Pr
     }
     return out;
   }, [posts]);
-  const shown = useProgressiveCount(media.length, ready, 12, 12);
+  // Four rows of three at once, then six rows at a time.
+  const shown = useRevealCount(reveal, 'media', media.length, ready, 12, 18, 3);
   const cell = Math.floor((width - 32 - 3 * 2) / 3);
   if (loading && posts.length === 0) return <ActivityIndicator style={{ marginTop: 28 }} color={theme.colors.text.tertiary} />;
   if (media.length === 0) return <Empty icon="image" text={t('profile.media_posts_empty')} />;
@@ -605,11 +752,11 @@ const MediaPane = memo(function MediaPane({ posts, loading, ready }: { posts: Pr
 });
 
 /** Built the first time «Ответы» is opened, which is also when its request is made. */
-const RepliesPane = memo(function RepliesPane({ profileId, ready }: { profileId: string; ready: boolean }) {
+const RepliesPane = memo(function RepliesPane({ reveal, profileId, ready }: { reveal: Reveal; profileId: string; ready: boolean }) {
   const theme = useTheme();
   const t = useT();
   const { replies, loading } = useProfileReplies(profileId);
-  const shown = useProgressiveCount(replies.length, ready, 5, 5);
+  const shown = useRevealCount(reveal, 'replies', replies.length, ready, 5, 6);
   if (loading && replies.length === 0) return <ActivityIndicator style={{ marginTop: 28 }} color={theme.colors.text.tertiary} />;
   if (replies.length === 0) return <Empty icon="message-square" text={t('profile.replies_empty')} />;
   return <>{replies.slice(0, shown).map((r) => <ReplyRow key={r.id} reply={r} />)}</>;
@@ -626,6 +773,19 @@ export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profi
     setTab(k);
     setOpened((o) => (o[k] ? o : { ...o, [k]: true }));
   }, []);
+  // When each pane renders more (see "MORE AS THE READER NEARS THE END"). The screen's scroll stores
+  // live as long as the screen, so the one this starts with is the one it keeps.
+  const [reveal] = useState(() => createReveal(sticky?.reach, winHeight));
+  useLayoutEffect(() => {
+    reveal.setActive(tab);
+  }, [reveal, tab]);
+  // A pane selected again reports nothing new by itself: look at it here, after the panes' own effects.
+  useEffect(() => {
+    reveal.check();
+  }, [reveal, tab]);
+  useEffect(() => {
+    reveal.setViewport(winHeight);
+  }, [reveal, winHeight]);
 
   // ── Sticky strip ──────────────────────────────────────────────────────────
   // The strip is the first child of the wrap, so the wrap's y in the scroll content is the strip's
@@ -640,12 +800,14 @@ export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profi
   const onWrapLayout = useCallback((e: LayoutChangeEvent) => {
     const y = e.nativeEvent.layout.y;
     setStripY((prev) => (prev !== null && Math.abs(prev - y) < 0.5 ? prev : y));
-  }, []);
+    reveal.setWrapY(y);
+  }, [reveal]);
   // The strip's own height, for the post menu's visible band. A ref: read only when a menu opens.
   const stripHRef = useRef(48);
   const onStripLayout = useCallback((e: LayoutChangeEvent) => {
     stripHRef.current = e.nativeEvent.layout.height;
-  }, []);
+    reveal.setStripH(e.nativeEvent.layout.height);
+  }, [reveal]);
   const scrollY = sticky?.scrollY;
   const stickyTop = sticky?.top ?? 0;
   const stickAt = stripY === null ? null : Math.max(0, stripY - stickyTop);
@@ -706,8 +868,9 @@ export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profi
       </Animated.View>
 
       <View style={styles.panes}>
-        <Pane active={tab === 'posts'}>
+        <Pane active={tab === 'posts'} onLayout={reveal.onPaneLayout.posts}>
           <PostsPane
+            reveal={reveal}
             posts={posts}
             loading={loading}
             isOwn={isOwn}
@@ -721,13 +884,13 @@ export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profi
           />
         </Pane>
         {opened.media ? (
-          <Pane active={tab === 'media'}>
-            <MediaPane posts={posts} loading={loading} ready={settled} />
+          <Pane active={tab === 'media'} onLayout={reveal.onPaneLayout.media}>
+            <MediaPane reveal={reveal} posts={posts} loading={loading} ready={settled} />
           </Pane>
         ) : null}
         {opened.replies ? (
-          <Pane active={tab === 'replies'}>
-            <RepliesPane profileId={profileId} ready={settled} />
+          <Pane active={tab === 'replies'} onLayout={reveal.onPaneLayout.replies}>
+            <RepliesPane reveal={reveal} profileId={profileId} ready={settled} />
           </Pane>
         ) : null}
       </View>
