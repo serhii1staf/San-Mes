@@ -426,8 +426,9 @@ const MessagesTabIconWithBadge = memo(function MessagesTabIconWithBadge({
   // `chatUnreadStore` now holds real per-conversation counts, so this sums those instead. Same
   // source as the badges on the rows inside, which means the tab total and the rows can never
   // disagree.
-  const counts = useChatUnread((s) => s.counts);
-  const unread = totalChatUnread(counts);
+  // The total is the selection, so the icon re-renders only when the number on it changes, not on
+  // every write to the map (a clear of an already-read chat, the read-time bookkeeping, a reconcile).
+  const unread = useChatUnread((s) => totalChatUnread(s.counts));
   const label = unread > 99 ? '99+' : String(unread);
   // Explicit width per digit count: as an absolute child of a 22 pt box the pill was measured
   // against that box, so "99+" rendered as "9…" (seen on device).
