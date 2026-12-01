@@ -1,12 +1,10 @@
 import { create } from 'zustand';
-import { persist, createJSONStorage, StateStorage } from 'zustand/middleware';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-
-const mmkvStorage: StateStorage = {
-  setItem: async (name: string, value: string) => { await AsyncStorage.setItem(name, value); },
-  getItem: async (name: string) => { return await AsyncStorage.getItem(name); },
-  removeItem: async (name: string) => { await AsyncStorage.removeItem(name); },
-};
+import { persist, createJSONStorage } from 'zustand/middleware';
+// Hydrated from MMKV inside `create()`, before the first render. With AsyncStorage (the old adapter,
+// misnamed `mmkvStorage`) the theme arrived a native round trip after the first frames: a light-theme
+// user saw the dark theme first, and the hydrated state always carried a new `aiThemes` array, so the
+// theme object changed and every `useTheme()` user (about 105 files, every chat row) re-rendered.
+import { syncPersistStorage } from './syncPersistStorage';
 
 export type ThemeMode = 'light' | 'dark';
 export type AccentColor = string;
@@ -102,7 +100,7 @@ export const useThemeStore = create<ThemeStoreState>()(
     }),
     {
       name: 'theme-mode',
-      storage: createJSONStorage(() => mmkvStorage),
+      storage: createJSONStorage(() => syncPersistStorage),
     }
   )
 );

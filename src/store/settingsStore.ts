@@ -1,12 +1,7 @@
 import { create } from 'zustand';
-import { persist, createJSONStorage, StateStorage } from 'zustand/middleware';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-
-const appStorage: StateStorage = {
-  setItem: async (name: string, value: string) => { await AsyncStorage.setItem(name, value); },
-  getItem: async (name: string) => { return await AsyncStorage.getItem(name); },
-  removeItem: async (name: string) => { await AsyncStorage.removeItem(name); },
-};
+import { persist, createJSONStorage } from 'zustand/middleware';
+// Hydrated from MMKV inside `create()`, before the first render (see themeStore.ts for why).
+import { syncPersistStorage } from './syncPersistStorage';
 
 interface SettingsState {
   hapticEnabled: boolean;
@@ -262,7 +257,7 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'app-settings',
-      storage: createJSONStorage(() => appStorage),
+      storage: createJSONStorage(() => syncPersistStorage),
       // ── WHY A VERSION BUMP IS REQUIRED, NOT JUST A NEW DEFAULT ──────────────
       //
       // Flipping `perfMonitorEnabled` to `false` above only affects FRESH
