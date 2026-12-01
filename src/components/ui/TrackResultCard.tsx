@@ -41,17 +41,17 @@ const TrackProgress = React.memo(function TrackProgress({ accent, trackColor, te
 // when the same track is tapped again, so this single handler covers both
 // "start a new track" and "pause/resume the current one".
 //
-// IMPORTANT (perf): this card subscribes ONLY to the active track id + the
-// play/pause flag — both change rarely (track switch / pause). The fast-ticking
-// `positionMs` lives in <TrackProgress>, mounted only for the active card, so a
-// transcript of N cards no longer re-renders N times per second.
+// IMPORTANT (perf): this card subscribes ONLY to whether IT is the active track and whether IT is
+// playing. Both selectors answer for this card, so a track switch re-renders the two cards involved
+// and a pause re-renders one, not every card in the transcript (selecting the global `isPlaying`
+// flag did that). The fast-ticking `positionMs` lives in <TrackProgress>, mounted only for the
+// active card, so a transcript of N cards no longer re-renders N times per second.
 function TrackResultCardBase({ track }: { track: Track }) {
   const theme = useTheme();
   const t = useT();
-  const activeId = useMusicStore((s) => s.current?.id ?? null);
-  const isPlaying = useMusicStore((s) => s.isPlaying);
+  const active = useMusicStore((s) => s.current != null && s.current.id === track.id);
+  const isPlaying = useMusicStore((s) => s.isPlaying && s.current != null && s.current.id === track.id);
   const play = useMusicStore((s) => s.play);
-  const active = activeId === track.id;
   const handleToggle = () => { triggerHaptic('light'); play(track); };
   return (
     <View style={{ backgroundColor: active ? theme.colors.accent.primary + '15' : (theme.isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)'), borderRadius: 16, padding: 8, borderWidth: active ? 1 : 0, borderColor: theme.colors.accent.primary }}>
