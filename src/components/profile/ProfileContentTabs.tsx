@@ -36,20 +36,16 @@ import { CachedImage } from '../ui/CachedImage';
 import { GlassBg, useLiquidGlassActive } from '../ui/LiquidGlass';
 import { triggerHaptic } from '../../utils/haptics';
 import { useT } from '../../i18n/store';
-import { useShortAgo } from '../../utils/shortAgo';
 import { parseImageUrls } from '../../lib/supabase';
 import { useIsBlocked } from '../../store/blockedUsersStore';
 import { useProfileAppearanceStore } from '../../store/profileAppearanceStore';
 import { stripMarkers } from '../../utils/previewText';
 import { parseReply } from '../../utils/commentReply';
-import { isCutoutCapableUrl } from '../../utils/mediaKind';
-import { linkDisplayName } from '../../utils/linkKind';
-import { useConnectivityStore } from '../../services/connectivityMonitor';
 import { parseGif } from '../../services/giphy';
-import { FormattedText } from '../ui/FormattedText';
 import { useTransitionSettled } from '../../hooks/useTransitionSettled';
 import { useAmbientMotionAllowed } from '../../hooks/useAmbientMotionAllowed';
 import { ProfilePostCard } from './ProfilePostCard';
+import { ReplyFan, type ReplyFanCard } from './ReplyFan';
 import { useRestFlag, type ScrollRest } from './scrollRest';
 import type { ScrollReach } from './scrollReach';
 import { UI_RUNTIME_MAPPERS } from '../../utils/workletGuards';
@@ -57,7 +53,6 @@ import {
   useProfilePosts,
   useProfileReplies,
   type ProfilePost,
-  type ProfileReply,
 } from '../../services/profilePosts';
 
 type TabKey = 'posts' | 'media' | 'replies';
@@ -165,150 +160,20 @@ const TabStrip = memo(function TabStrip({ value, onChange }: { value: TabKey; on
   );
 });
 
-/** A GIF or sticker in «Ответы»: its first frame. A page of them animating at once is what weak phones drop frames on. */
-const REPLY_GIF = 96;
-
 /**
- * A comment, read the way its thread reads it (src/utils/commentReply.ts): the `::re::` wrapper is
- * the quote, a `::gif::` body is a GIF or a sticker, the rest is text.
+ * What a reply's card shows (ReplyFan.tsx): its GIF or sticker, or its text, read the way its thread
+ * reads it (src/utils/commentReply.ts). The `::re::` quote of the comment it answers is left out: the
+ * card is the reply and nothing else, and the thread is one tap away.
  *
- * Reported: replies here showed "a link, gif, a link, then our Worker's API" instead of the GIF.
- * This used `stripMarkers`, which returns nothing for a GIF, and then fell back to the stored string.
- * It never falls back to the stored string now.
+ * Reported earlier: replies showed "a link, gif, a link, then our Worker's API" instead of the GIF.
+ * That used `stripMarkers`, which returns nothing for a GIF, and then fell back to the stored string.
+ * It never falls back to the stored string.
  */
-function readReply(content: string): { replyUser?: string; quoted: string; gif: string | null; body: string } {
+function readReply(content: string): { gif: string | null; body: string } {
   const parsed = parseReply(content || '');
   const gif = parseGif(parsed.body);
-  return {
-    replyUser: parsed.replyUser,
-    quoted: parsed.replyGif ? 'GIF' : withLinkNames(parsed.replyText || ''),
-    gif,
-    body: gif ? '' : stripMarkers(parsed.body),
-  };
+  return { gif, body: gif ? '' : stripMarkers(parsed.body) };
 }
-
-/**
- * Plain text with each link shown by its name (the service, or the site's domain), the way truncated
- * FormattedText shows them. For the one-line and two-line quotes, which are plain Text: a post that
- * shares a profile printed its whole `https://san-m-app.com/profile/<uuid>` over two lines.
- */
-function withLinkNames(text: string): string {
-  return text.indexOf('://') === -1 ? text : text.replace(/https?:\/\/[^\s]+/g, (u) => linkDisplayName(u));
-}
-
-/**
- * The first frame of a GIF or sticker reply, or a short note once it cannot be loaded.
- *
- * A Telegram sticker that no longer loads used to leave a transparent 96 pt hole: a cut-out has no
- * frame, so a failed one is invisible. Stickers imported before their bytes were kept on our side
- * point at a Telegram path that expires. A GIF keeps its frame and badge, so a failed one still
- * reads as a GIF and is left as it is.
- */
-const ReplyGif = memo(function ReplyGif({ uri, marginTop }: { uri: string; marginTop: number }) {
-  const theme = useTheme();
-  const t = useT();
-  const cutout = isCutoutCapableUrl(uri);
-  const [failed, setFailed] = useState(false);
-  const onFailed = useCallback(() => {
-    if (cutout) setFailed(true);
-  }, [cutout]);
-  // ── IN ITS OWN BOX, AND TRIED AGAIN WHEN THE CONNECTION COMES BACK (Nov 2026) ─────────────────
-  //
-  // Reported: in «Ответы» a sticker says it is unavailable, "and while I scroll it may load, the
-  // container expands". The note replaced the 96 pt box with a pill about 30 pt tall, so a row
-  // shrank when its sticker failed and the cards under it moved up while the page was being read,
-  // and nothing tried again. Now the note is drawn in the box the sticker had, as in the chat and the
-  // thread, and a sticker that failed while the phone was offline is loaded again when the
-  // connection returns (the image is remounted: `attempt` is its key). One that failed online
-  // (gone for good, see the Worker's file route) stays as it is. Only a failed one subscribes.
-  const online = useConnectivityStore((s) => (failed ? s.isOnline : true));
-  const [attempt, setAttempt] = useState(0);
-  const wasOnlineRef = useRef(online);
-  useEffect(() => {
-    const cameBack = online && !wasOnlineRef.current;
-    wasOnlineRef.current = online;
-    if (cameBack && failed) {
-      setFailed(false);
-      setAttempt((n) => n + 1);
-    }
-  }, [online, failed]);
-  return (
-    <View
-      style={[
-        styles.replyGif,
-        { marginTop },
-        // A sticker is drawn to its own edges: no frame and no crop.
-        cutout && !failed ? null : { backgroundColor: theme.colors.background.secondary },
-      ]}
-    >
-      {failed ? (
-        <View style={styles.mediaGone} pointerEvents="none">
-          <Feather name="image" size={18} color={theme.colors.text.tertiary} />
-          <Text variant="caption" color={theme.colors.text.tertiary} align="center" style={styles.mediaGoneText}>{t('stickers.unavailable')}</Text>
-        </View>
-      ) : (
-        <CachedImage key={attempt} uri={uri} style={styles.replyGifImg} resizeMode={cutout ? 'contain' : 'cover'} autoplay={false} onFailed={onFailed} />
-      )}
-      {cutout ? null : (
-        <View style={styles.gifBadge} pointerEvents="none">
-          <Text variant="caption" weight="bold" color="#FFFFFF" style={styles.gifBadgeText}>GIF</Text>
-        </View>
-      )}
-    </View>
-  );
-});
-
-const ReplyRow = memo(function ReplyRow({ reply }: { reply: ProfileReply }) {
-  const theme = useTheme();
-  const t = useT();
-  const ago = useShortAgo();
-  const parentAuthor = reply.posts?.profiles?.display_name || reply.posts?.profiles?.username || '';
-  const parentText = withLinkNames(stripMarkers(reply.posts?.content || '')) || (reply.posts?.image_url ? t('chat.photo') : '');
-  const { replyUser, quoted, gif, body } = useMemo(() => readReply(reply.content), [reply.content]);
-  return (
-    <Pressable
-      onPress={() => openPost(reply.post_id)}
-      style={({ pressed }) => [
-        styles.replyCard,
-        { borderColor: theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' },
-        pressed ? { opacity: 0.85 } : null,
-      ]}
-    >
-      {reply.posts ? (
-        <View style={[styles.quote, { borderLeftColor: theme.colors.accent.primary, backgroundColor: theme.colors.accent.primary + '12' }]}>
-          <Text variant="caption" weight="semibold" color={theme.colors.accent.primary} numberOfLines={1}>
-            {parentAuthor || t('profile.in_reply_to')}
-          </Text>
-          {parentText ? (
-            <Text variant="caption" color={theme.colors.text.secondary} numberOfLines={2}>{parentText}</Text>
-          ) : null}
-        </View>
-      ) : null}
-      {replyUser ? (
-        // The comment this one answers, in one line, like the thread's own quote.
-        <View style={[styles.replyTo, { marginTop: reply.posts ? 8 : 0 }]}>
-          <Feather name="corner-down-right" size={12} color={theme.colors.text.tertiary} />
-          <Text variant="caption" weight="semibold" color={theme.colors.accent.primary} numberOfLines={1} style={styles.replyToUser}>
-            @{replyUser}
-          </Text>
-          {quoted ? (
-            <Text variant="caption" color={theme.colors.text.tertiary} numberOfLines={1} style={styles.replyToText}>{quoted}</Text>
-          ) : null}
-        </View>
-      ) : null}
-      {gif ? (
-        <ReplyGif key={gif} uri={gif} marginTop={reply.posts || replyUser ? 8 : 0} />
-      ) : body ? (
-        <View style={{ marginTop: reply.posts || replyUser ? 8 : 0 }}>
-          {/* The thread renders comments with FormattedText too, so a link, a mention or an emoji
-              reads the same here. Truncated text draws links as coloured text, not chips. */}
-          <FormattedText numberOfLines={6} style={styles.replyBody}>{body}</FormattedText>
-        </View>
-      ) : null}
-      <Text variant="caption" color={theme.colors.text.tertiary} style={{ marginTop: 6, fontSize: 11 }}>{ago(reply.created_at)}</Text>
-    </Pressable>
-  );
-});
 
 // ── «Что нового?» emoji ticker ──────────────────────────────────────────────
 // Replaces the photo icon on the compose row: one emoji at a time, cross-fading into the next while
@@ -751,15 +616,21 @@ const MediaPane = memo(function MediaPane({ reveal, posts, loading, ready }: { r
   );
 });
 
-/** Built the first time «Ответы» is opened, which is also when its request is made. */
-const RepliesPane = memo(function RepliesPane({ reveal, profileId, ready }: { reveal: Reveal; profileId: string; ready: boolean }) {
+/**
+ * Built the first time «Ответы» is opened, which is also when its request is made. A fan of cards
+ * (ReplyFan.tsx) that mounts five of them at most, so it needs no gradual reveal like the lists above.
+ */
+const RepliesPane = memo(function RepliesPane({ profileId, active }: { profileId: string; active: boolean }) {
   const theme = useTheme();
   const t = useT();
   const { replies, loading } = useProfileReplies(profileId);
-  const shown = useRevealCount(reveal, 'replies', replies.length, ready, 5, 6);
+  const cards = useMemo<ReplyFanCard[]>(
+    () => replies.map((r) => ({ id: r.id, postId: r.post_id, ...readReply(r.content) })),
+    [replies],
+  );
   if (loading && replies.length === 0) return <ActivityIndicator style={{ marginTop: 28 }} color={theme.colors.text.tertiary} />;
   if (replies.length === 0) return <Empty icon="message-square" text={t('profile.replies_empty')} />;
-  return <>{replies.slice(0, shown).map((r) => <ReplyRow key={r.id} reply={r} />)}</>;
+  return <ReplyFan cards={cards} onOpen={openPost} playing={active} />;
 });
 
 export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profileId: string; isOwn: boolean; author: ProfileAuthor; sticky?: ProfileStickyTabs }) {
@@ -890,7 +761,7 @@ export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profi
         ) : null}
         {opened.replies ? (
           <Pane active={tab === 'replies'} onLayout={reveal.onPaneLayout.replies}>
-            <RepliesPane reveal={reveal} profileId={profileId} ready={settled} />
+            <RepliesPane profileId={profileId} active={tab === 'replies'} />
           </Pane>
         ) : null}
       </View>
@@ -940,20 +811,6 @@ const styles = StyleSheet.create({
   // A little in from the edge, where the photo icon used to sit flush.
   ticker: { width: 28, height: 28, marginRight: 10, alignItems: 'center', justifyContent: 'center' },
   tickerGlyph: { position: 'absolute', fontSize: 20, lineHeight: 26, textAlign: 'center', includeFontPadding: false },
-  replyCard: { borderRadius: 24, borderWidth: 1, padding: 12, marginBottom: 12 },
-  quote: { borderLeftWidth: 3, borderRadius: 10, paddingVertical: 6, paddingHorizontal: 10 },
-  replyTo: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  replyToUser: { fontSize: 12, flexShrink: 0, maxWidth: '60%' },
-  replyToText: { fontSize: 12, flex: 1 },
-  replyGif: { width: REPLY_GIF, height: REPLY_GIF, borderRadius: 14, overflow: 'hidden' },
-  replyGifImg: { width: REPLY_GIF, height: REPLY_GIF },
-  // Top corner: a GIF's own captions are burnt into its bottom edge.
-  gifBadge: { position: 'absolute', left: 6, top: 6, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 6, backgroundColor: 'rgba(0,0,0,0.5)' },
-  gifBadgeText: { fontSize: 10, lineHeight: 14 },
-  // In the sticker's own box (`replyGif`), so the row keeps its height.
-  mediaGone: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', gap: 4, padding: 6 },
-  mediaGoneText: { fontSize: 11, lineHeight: 14 },
-  replyBody: { fontSize: 14, lineHeight: 20 },
   empty: { alignItems: 'center', paddingVertical: 32, gap: 8 },
   mediaGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 3 },
   mediaCell: { borderRadius: 10, overflow: 'hidden' },

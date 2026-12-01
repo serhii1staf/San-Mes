@@ -58,6 +58,7 @@ const ru: Record<string, string> = {
   'profile.publications': 'Публикации',
   'profile.media_posts_empty': 'Здесь появятся фото из публикаций',
   'profile.replies_empty': 'Пока нет ответов',
+  'profile.reply_sticker': 'Стикер',
   'profile.in_reply_to': 'В ответ на публикацию',
   'profile.blocked_content': 'Вы заблокировали этого пользователя',
   'post.compose_prompt': 'Что нового?',
