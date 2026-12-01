@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Platform, StyleSheet, View, findNodeHandle, useWindowDimensions } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useIsFocused } from '@react-navigation/native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -23,6 +23,8 @@ import { isCutoutCapableUrl } from '../../utils/mediaKind';
 import { triggerHaptic } from '../../utils/haptics';
 import { useConnectivityStore } from '../../services/connectivityMonitor';
 import { UI_RUNTIME_MAPPERS } from '../../utils/workletGuards';
+import { heldReplyKey, holdShared, type HeldItem } from '../../store/profileHoldStore';
+import { useHoldToMenu } from './holdGesture';
 
 /**
  * «Ответы» as a fan of cards, the way the owner's reference lays a post's photos out: one card
@@ -43,6 +45,13 @@ import { UI_RUNTIME_MAPPERS } from '../../utils/workletGuards';
  * paged view hands over to the swipe back at its first page. It stays out of the right-edge strip
  * that closes the profile with a swipe to the left. A vertical drag fails it at 12 pt and stays the
  * page's scroll.
+ *
+ * The hold on the middle card is the profile's hold-and-slide (holdGesture.ts): once it has opened the
+ * menu the finger can slide onto a button and let go there. A hold that activates cancels this fan's pan
+ * for that touch (RNGH cancels every gesture of the touch that had not activated yet), so a sideways
+ * slide toward a button never moves the fan; the pan also does nothing while a hold is open (`active`),
+ * as it did with the old `held` flag. Before 400 ms the pan wins as it always did: 8 pt sideways
+ * activates it and cancels the hold, which would itself fail at 10 pt.
  */
 
 export interface ReplyFanCard {
@@ -57,6 +66,8 @@ export interface ReplyFanCard {
 const WINDOW = 2;
 const SPRING = { damping: 20, stiffness: 190, mass: 0.8 };
 const RADIUS = 22;
+/** A card's corners: its hold menu lights it with the same ones (ProfilePostMenu.tsx). */
+export const REPLY_CARD_RADIUS = RADIUS;
 /** Room above and below the cards for the corners of the tilted ones. */
 const STAGE_PAD = 30;
 const TEXT_PAD_H = 18;
@@ -89,8 +100,8 @@ export const ReplyFan = memo(function ReplyFan({
 }: {
   cards: ReplyFanCard[];
   onOpen: (postId: string) => void;
-  /** The middle card was held: its menu opens from `point` (window coordinates). */
-  onHold?: (card: ReplyFanCard, point: { x: number; y: number }) => void;
+  /** The middle card was held: where it is, where the finger is, and its view for the menu's snapshot. */
+  onHold?: (card: ReplyFanCard, held: HeldItem) => void;
   /** The tab is the selected one: the middle card's GIF or sticker may play. */
   playing: boolean;
 }) {
@@ -108,8 +119,9 @@ export const ReplyFan = memo(function ReplyFan({
   const [front, setFront] = useState(home);
   const pos = useSharedValue(home);
   const start = useSharedValue(0);
-  // A card is being held for its menu: the fan stays where it is until the finger is lifted.
-  const held = useSharedValue(0);
+  // A card's hold has opened its menu and the finger is still down (holdGesture.ts): the fan stays where
+  // it is until the finger is lifted.
+  const held = holdShared().active;
   const frontRef = useRef(front);
   const cardsRef = useRef(cards);
   const onOpenRef = useRef(onOpen);
@@ -169,9 +181,9 @@ export const ReplyFan = memo(function ReplyFan({
     triggerHaptic('light');
     pos.value = withSpring(i, SPRING);
   }, [pos]);
-  const onHoldCard = useCallback((i: number, x: number, y: number) => {
+  const onHoldCard = useCallback((i: number, heldItem: HeldItem) => {
     const card = cardsRef.current[i];
-    if (card && i === frontRef.current) onHoldRef.current?.(card, { x, y });
+    if (card && i === frontRef.current) onHoldRef.current?.(card, heldItem);
   }, []);
 
   const atStart = front === 0;
@@ -240,7 +252,6 @@ export const ReplyFan = memo(function ReplyFan({
             playing={live && i === front}
             stickerLabel={stickerLabel}
             onTap={onTap}
-            held={held}
             onHold={onHold ? onHoldCard : undefined}
           />
         ))}
@@ -265,7 +276,6 @@ const FanCard = memo(function FanCard({
   playing,
   stickerLabel,
   onTap,
-  held,
   onHold,
 }: {
   index: number;
@@ -285,23 +295,39 @@ const FanCard = memo(function FanCard({
   playing: boolean;
   stickerLabel: string;
   onTap: (index: number) => void;
-  held: SharedValue<number>;
   /** Only the middle card opens a menu when held. */
-  onHold?: (index: number, x: number, y: number) => void;
+  onHold?: (index: number, held: HeldItem) => void;
 }) {
   // The first run is on the JS thread, where reading `pos` waits for the UI thread (workletGuards.ts),
   // so it poses the card where it rests. `rest` is left out of the dependencies: only that run reads it.
+  //
+  // While its hold menu shows this card moved into view (HeldItemLayer.tsx), the card is hidden, here
+  // and not by a static opacity, which this style's own `opacity` would override. No render for it.
+  const hidden = holdShared().hidden;
+  const key = heldReplyKey(card.id);
   const pose = useAnimatedStyle(() => {
-    const d = UI_RUNTIME_MAPPERS && !globalThis._WORKLET ? rest : index - pos.value;
-    return cardPose(d, step);
-  }, [index, step]);
+    if (UI_RUNTIME_MAPPERS && !globalThis._WORKLET) return cardPose(rest, step);
+    const p = cardPose(index - pos.value, step);
+    return hidden.get() === key ? { ...p, opacity: 0 } : p;
+  }, [index, step, key]);
   const shadeStyle = useAnimatedStyle(() => {
     const d = UI_RUNTIME_MAPPERS && !globalThis._WORKLET ? rest : index - pos.value;
     return { opacity: interpolate(Math.abs(d), [0, 1], [0, shade], Extrapolation.CLAMP) };
   }, [index, shade]);
   // A Pressable would take the touch from the fan's pan on Android, so the tap and the hold are
-  // gestures too. The hold comes first: a tap is a touch that was lifted before it.
+  // gestures too. The hold comes first: a tap is a touch that was lifted before it. The hold is the
+  // profile's hold-and-slide (holdGesture.ts); when it starts, the card is measured for its menu.
   const canHold = isFront && !!onHold;
+  const faceRef = useRef<View>(null);
+  const holdHere = useCallback((x: number, y: number) => {
+    const node = faceRef.current;
+    if (!node || !onHold) return;
+    node.measure((_fx, _fy, w, h, px, py) => {
+      if (!(w > 0 && h > 0)) return;
+      onHold(index, { rect: { x: px, y: py, width: w, height: h }, finger: { x, y }, capture: () => findNodeHandle(node) });
+    });
+  }, [onHold, index]);
+  const hold = useHoldToMenu(onHold ? holdHere : undefined, canHold);
   const gesture = useMemo(() => {
     const tap = Gesture.Tap()
       .maxDistance(10)
@@ -309,19 +335,8 @@ const FanCard = memo(function FanCard({
         if (ok) runOnJS(onTap)(index);
       });
     if (!onHold) return tap;
-    const hold = Gesture.LongPress()
-      .enabled(canHold)
-      .minDuration(400)
-      .maxDistance(10)
-      .onStart((e) => {
-        held.value = 1;
-        runOnJS(onHold)(index, e.absoluteX, e.absoluteY);
-      })
-      .onFinalize(() => {
-        held.value = 0;
-      });
     return Gesture.Exclusive(hold, tap);
-  }, [onTap, onHold, canHold, held, index]);
+  }, [onTap, onHold, hold, index]);
   const onAction = useCallback(() => onTap(index), [onTap, index]);
   const cutout = !!card.gif && isCutoutCapableUrl(card.gif);
   return (
@@ -331,7 +346,9 @@ const FanCard = memo(function FanCard({
       importantForAccessibility={reachable ? 'auto' : 'no-hide-descendants'}
       style={[styles.card, { width, height, marginLeft: -width / 2, marginTop: -height / 2, backgroundColor: surface }, pose]}
     >
-      <View style={[styles.face, { borderColor: border }]}>
+      {/* Measured and snapshotted for the hold menu: the card's whole face, on the card's surface,
+          which the menu draws under the snapshot (`plate`). `collapsable={false}`: it has a ref. */}
+      <View ref={faceRef} collapsable={false} style={[styles.face, { borderColor: border }]}>
         {card.gif ? (
           <MediaFace uri={card.gif} cutout={cutout} playing={playing} />
         ) : card.body ? (

@@ -22,12 +22,23 @@
  * hidden subtree, so every switch would rebuild them anyway.
  */
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing as RNEasing, Pressable, StyleSheet, View, useWindowDimensions, ActivityIndicator, type LayoutChangeEvent } from 'react-native';
+import { Animated, Easing as RNEasing, Pressable, StyleSheet, View, findNodeHandle, useWindowDimensions, ActivityIndicator, type LayoutChangeEvent } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useIsFocused } from '@react-navigation/native';
+import { GestureDetector } from 'react-native-gesture-handler';
 import Reanimated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
-import { ProfilePostMenu, type ProfileMenuTarget } from './ProfilePostMenu';
+import type { ProfileMenuTarget } from './ProfilePostMenu';
+import { useHoldToMenu } from './holdGesture';
+import {
+  heldMediaKey,
+  heldPostKey,
+  heldReplyKey,
+  openProfileHold,
+  useProfileItemHidden,
+  type HeldItem,
+  type HeldLook,
+} from '../../store/profileHoldStore';
 import { router } from 'expo-router';
 import { useTheme } from '../../theme';
 import { Text } from '../ui/Text';
@@ -43,8 +54,8 @@ import { parseReply } from '../../utils/commentReply';
 import { parseGif } from '../../services/giphy';
 import { useTransitionSettled } from '../../hooks/useTransitionSettled';
 import { useAmbientMotionAllowed } from '../../hooks/useAmbientMotionAllowed';
-import { ProfilePostCard } from './ProfilePostCard';
-import { ReplyFan, type ReplyFanCard } from './ReplyFan';
+import { POST_CARD_RADIUS, ProfilePostCard } from './ProfilePostCard';
+import { REPLY_CARD_RADIUS, ReplyFan, type ReplyFanCard } from './ReplyFan';
 import { useRestFlag, type ScrollRest } from './scrollRest';
 import type { ScrollReach } from './scrollReach';
 import { UI_RUNTIME_MAPPERS } from '../../utils/workletGuards';
@@ -55,8 +66,9 @@ import {
   type ProfileReply,
 } from '../../services/profilePosts';
 
-/** Where an item was held, in window coordinates: its menu opens from there (BlobMenu.tsx). */
-type HeldPoint = { x: number; y: number };
+/** A photo cell's corners (styles.mediaCell), and the gap between cells (styles.mediaGrid). */
+const MEDIA_RADIUS = 10;
+const MEDIA_GAP = 3;
 
 type TabKey = 'posts' | 'media' | 'replies';
 const TAB_KEYS: TabKey[] = ['posts', 'media', 'replies'];
@@ -533,11 +545,39 @@ const PostsPane = memo(function PostsPane({
   authorEmoji: string;
   authorVerified?: boolean;
   authorBadge?: string | null;
-  onLongPressPost: (p: ProfilePost, point: HeldPoint) => void;
+  onLongPressPost: (p: ProfilePost, held: HeldItem) => void;
 }) {
   const theme = useTheme();
   const t = useT();
   const postEmoji = useProfileAppearanceStore((s) => s.postEmoji);
+  // ── THE HOLD IS THE LIST'S, NOT EACH CARD'S ──────────────────────────────────────────────────────
+  // One gesture around the cards (holdGesture.ts says why). When it activates, the card under the
+  // finger is found here by measuring the cards (a synchronous read of the committed layout, once per
+  // hold), and it is handed up with its rect and its view, for the menu's snapshot.
+  const [cardViews] = useState(() => new Map<string, View>());
+  const registerCard = useCallback((id: string, node: View | null) => {
+    if (node) cardViews.set(id, node);
+    else cardViews.delete(id);
+  }, [cardViews]);
+  // The newest copy of each post, for the menu (the editor reads `comments_off` from it).
+  const postsRef = useRef(posts);
+  useLayoutEffect(() => {
+    postsRef.current = posts;
+  }, [posts]);
+  const holdAt = useCallback((x: number, y: number) => {
+    let found = false;
+    for (const p of postsRef.current) {
+      const node = cardViews.get(p.id);
+      if (!node) continue;
+      node.measure((_fx, _fy, w, h, px, py) => {
+        if (found || !(w > 0 && h > 0) || x < px || x > px + w || y < py || y > py + h) return;
+        found = true;
+        onLongPressPost(p, { rect: { x: px, y: py, width: w, height: h }, finger: { x, y }, capture: () => findNodeHandle(node) });
+      });
+      if (found) break;
+    }
+  }, [cardViews, onLongPressPost]);
+  const hold = useHoldToMenu(holdAt);
   // Four cards at once: with the header, about a screen and a half on a phone (under a short header or
   // on a taller screen the page adds what is missing). Then eight at a time as the reader nears the
   // end. They were added three per frame until all thirty were there, which was the frame drop on open
@@ -570,21 +610,41 @@ const PostsPane = memo(function PostsPane({
       ) : posts.length === 0 ? (
         <Empty icon="file-text" text={t('profile.no_posts')} />
       ) : (
-        posts.slice(0, shown).map((p) => (
-          <ProfilePostCard
-            key={p.id}
-            post={p}
-            authorName={authorName}
-            authorEmoji={authorEmoji}
-            authorVerified={authorVerified}
-            authorBadge={authorBadge}
-            postEmoji={postEmoji}
-            onPress={onPressPost}
-            onLongPress={onLongPressPost}
-          />
-        ))
+        // A column with no style of its own: the page lays out exactly as it did without it.
+        <GestureDetector gesture={hold}>
+          <View collapsable={false}>
+            {posts.slice(0, shown).map((p) => (
+              <ProfilePostCard
+                key={p.id}
+                post={p}
+                authorName={authorName}
+                authorEmoji={authorEmoji}
+                authorVerified={authorVerified}
+                authorBadge={authorBadge}
+                postEmoji={postEmoji}
+                onPress={onPressPost}
+                registerView={registerCard}
+              />
+            ))}
+          </View>
+        </GestureDetector>
       )}
     </>
+  );
+});
+
+/** One photo of «Медиа». Its own component so that only it renders when its hold menu hides it. */
+const MediaCell = memo(function MediaCell({ url, postId, cell, bg }: { url: string; postId: string; cell: number; bg: string }) {
+  const hidden = useProfileItemHidden(heldMediaKey(url));
+  return (
+    <Pressable
+      onPress={() => openPost(postId)}
+      style={[styles.mediaCell, { width: cell, height: cell, backgroundColor: bg }, hidden ? styles.heldHidden : null]}
+    >
+      {/* The display width, not twice it: `proxiedImageUrl` doubles for density itself, so
+          `cell * 2` asked for four times the cell's width (and 16x its pixels) in the URL. */}
+      <CachedImage uri={url} style={{ width: cell, height: cell }} resizeMode="cover" proxyWidth={cell} />
+    </Pressable>
   );
 });
 
@@ -595,7 +655,7 @@ const MediaPane = memo(function MediaPane({
   posts: ProfilePost[];
   loading: boolean;
   ready: boolean;
-  onLongPressMedia: (post: ProfilePost, url: string, point: HeldPoint) => void;
+  onLongPressMedia: (post: ProfilePost, url: string, cell: number, held: HeldItem) => void;
 }) {
   const theme = useTheme();
   const t = useT();
@@ -611,25 +671,44 @@ const MediaPane = memo(function MediaPane({
   }, [posts]);
   // Four rows of three at once, then six rows at a time.
   const shown = useRevealCount(reveal, 'media', media.length, ready, 12, 18, 3);
-  const cell = Math.floor((width - 32 - 3 * 2) / 3);
+  const cell = Math.floor((width - 32 - MEDIA_GAP * 2) / 3);
+  // One hold for the whole grid, as for the posts (holdGesture.ts). The cell under the finger follows
+  // from the grid's place and the cells' size: three to a row, `MEDIA_GAP` apart, a touch in a gap is
+  // no cell's.
+  const gridRef = useRef<View>(null);
+  const mediaRef = useRef(media);
+  const shownRef = useRef(shown);
+  useLayoutEffect(() => {
+    mediaRef.current = media;
+    shownRef.current = shown;
+  }, [media, shown]);
+  const holdAt = useCallback((x: number, y: number) => {
+    gridRef.current?.measure((_fx, _fy, _w, _h, px, py) => {
+      const step = cell + MEDIA_GAP;
+      const col = Math.floor((x - px) / step);
+      const row = Math.floor((y - py) / step);
+      if (col < 0 || col > 2 || row < 0) return;
+      const left = px + col * step;
+      const top = py + row * step;
+      if (x > left + cell || y > top + cell) return;
+      const i = row * 3 + col;
+      const m = i < shownRef.current ? mediaRef.current[i] : undefined;
+      if (!m) return;
+      onLongPressMedia(m.post, m.url, cell, { rect: { x: left, y: top, width: cell, height: cell }, finger: { x, y } });
+    });
+  }, [cell, onLongPressMedia]);
+  const hold = useHoldToMenu(holdAt);
+  const bg = theme.colors.background.elevated;
   if (loading && posts.length === 0) return <ActivityIndicator style={{ marginTop: 28 }} color={theme.colors.text.tertiary} />;
   if (media.length === 0) return <Empty icon="image" text={t('profile.media_posts_empty')} />;
   return (
-    <View style={styles.mediaGrid}>
-      {media.slice(0, shown).map((m) => (
-        <Pressable
-          key={m.url}
-          onPress={() => openPost(m.post.id)}
-          onLongPress={(e) => onLongPressMedia(m.post, m.url, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
-          delayLongPress={400}
-          style={[styles.mediaCell, { width: cell, height: cell, backgroundColor: theme.colors.background.elevated }]}
-        >
-          {/* The display width, not twice it: `proxiedImageUrl` doubles for density itself, so
-              `cell * 2` asked for four times the cell's width (and 16x its pixels) in the URL. */}
-          <CachedImage uri={m.url} style={{ width: cell, height: cell }} resizeMode="cover" proxyWidth={cell} />
-        </Pressable>
-      ))}
-    </View>
+    <GestureDetector gesture={hold}>
+      <View ref={gridRef} collapsable={false} style={styles.mediaGrid}>
+        {media.slice(0, shown).map((m) => (
+          <MediaCell key={m.url} url={m.url} postId={m.post.id} cell={cell} bg={bg} />
+        ))}
+      </View>
+    </GestureDetector>
   );
 });
 
@@ -642,7 +721,7 @@ const RepliesPane = memo(function RepliesPane({
 }: {
   profileId: string;
   active: boolean;
-  onLongPressReply: (reply: ProfileReply, text: string, point: HeldPoint) => void;
+  onLongPressReply: (reply: ProfileReply, text: string, held: HeldItem) => void;
 }) {
   const theme = useTheme();
   const t = useT();
@@ -655,9 +734,9 @@ const RepliesPane = memo(function RepliesPane({
   useLayoutEffect(() => {
     repliesRef.current = replies;
   }, [replies]);
-  const onHold = useCallback((card: ReplyFanCard, point: HeldPoint) => {
+  const onHold = useCallback((card: ReplyFanCard, held: HeldItem) => {
     const reply = repliesRef.current.find((r) => r.id === card.id);
-    if (reply) onLongPressReply(reply, card.gif ? '' : card.body, point);
+    if (reply) onLongPressReply(reply, card.gif ? '' : card.body, held);
   }, [onLongPressReply]);
   if (loading && replies.length === 0) return <ActivityIndicator style={{ marginTop: 28 }} color={theme.colors.text.tertiary} />;
   if (replies.length === 0) return <Empty icon="message-square" text={t('profile.replies_empty')} />;
@@ -704,8 +783,11 @@ export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profi
     setStripY((prev) => (prev !== null && Math.abs(prev - y) < 0.5 ? prev : y));
     reveal.setWrapY(y);
   }, [reveal]);
-  // The strip's own height, for where the panes end (see `createReveal`).
+  // The strip's own height, for where the panes end (see `createReveal`) and for the top of the band a
+  // hold menu clips its cut-out to.
+  const stripHRef = useRef(48);
   const onStripLayout = useCallback((e: LayoutChangeEvent) => {
+    stripHRef.current = e.nativeEvent.layout.height;
     reveal.setStripH(e.nativeEvent.layout.height);
   }, [reveal]);
   const scrollY = sticky?.scrollY;
@@ -735,21 +817,50 @@ export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profi
   const { posts, loading } = useProfilePosts(blocked ? undefined : profileId);
 
   // Every post, photo and reply gets the long-press menu (ProfilePostMenu.tsx): own ones to edit or
-  // delete, everyone else's with report and block (required on UGC by App Review 1.2).
-  const [menuFor, setMenuFor] = useState<{ target: ProfileMenuTarget; origin: HeldPoint } | null>(null);
-  const onLongPressPost = useCallback((p: ProfilePost, point: HeldPoint) => {
+  // delete, everyone else's with report and block (required on UGC by App Review 1.2). It is drawn by
+  // ProfileHoldHost at the app root (profileHoldStore.ts), so nothing here renders when it opens.
+  //
+  // The band the items are seen in: under the pinned tabs, above the tab bar. Cards never sit above
+  // the strip, so its pinned position is the band's top whether or not it is pinned right now.
+  const holdCtx = useRef({ isOwn, profileId, authorName: author.name, sticky, stickyTop, winHeight, pageBg: bg, cellBg: theme.colors.background.elevated });
+  useLayoutEffect(() => {
+    holdCtx.current = { isOwn, profileId, authorName: author.name, sticky, stickyTop, winHeight, pageBg: bg, cellBg: theme.colors.background.elevated };
+  });
+  const openHold = useCallback((target: ProfileMenuTarget, held: HeldItem, radius: number, itemKey: string, look: HeldLook) => {
+    const c = holdCtx.current;
     triggerHaptic('medium');
-    setMenuFor({ target: { kind: 'post', post: p }, origin: point });
+    openProfileHold({
+      target,
+      rect: held.rect,
+      finger: held.finger,
+      radius,
+      band: c.sticky
+        ? { top: c.stickyTop + stripHRef.current, bottom: c.winHeight - (c.sticky.chromeBottom ?? 0) }
+        : { top: 0, bottom: c.winHeight },
+      look,
+      itemKey,
+      isOwn: c.isOwn,
+      profileId: c.profileId,
+      authorName: c.authorName,
+    });
   }, []);
-  const onLongPressMedia = useCallback((p: ProfilePost, url: string, point: HeldPoint) => {
-    triggerHaptic('medium');
-    setMenuFor({ target: { kind: 'media', post: p, url }, origin: point });
-  }, []);
-  const onLongPressReply = useCallback((reply: ProfileReply, text: string, point: HeldPoint) => {
-    triggerHaptic('medium');
-    setMenuFor({ target: { kind: 'reply', reply, text }, origin: point });
-  }, []);
-  const closeMenu = useCallback(() => setMenuFor(null), []);
+  const onLongPressPost = useCallback((p: ProfilePost, held: HeldItem) => {
+    const capture = held.capture;
+    // A post card has no background of its own: its snapshot is drawn on the page's colour.
+    const look: HeldLook = capture ? { kind: 'shot', capture, plate: holdCtx.current.pageBg } : { kind: 'none' };
+    openHold({ kind: 'post', post: p }, held, POST_CARD_RADIUS, heldPostKey(p.id), look);
+  }, [openHold]);
+  const onLongPressMedia = useCallback((p: ProfilePost, url: string, cell: number, held: HeldItem) => {
+    // The photo again, at the cell's width (the cell's own cached bitmap), on the cell's colour.
+    const look: HeldLook = { kind: 'image', uri: url, proxyWidth: cell, plate: holdCtx.current.cellBg };
+    openHold({ kind: 'media', post: p, url }, held, MEDIA_RADIUS, heldMediaKey(url), look);
+  }, [openHold]);
+  const onLongPressReply = useCallback((reply: ProfileReply, text: string, held: HeldItem) => {
+    const capture = held.capture;
+    // The card's own surface (ReplyFan), so the snapshot's corners match it.
+    const look: HeldLook = capture ? { kind: 'shot', capture, plate: holdCtx.current.cellBg } : { kind: 'none' };
+    openHold({ kind: 'reply', reply, text }, held, REPLY_CARD_RADIUS, heldReplyKey(reply.id), look);
+  }, [openHold]);
 
   if (blocked) {
     return (
@@ -802,17 +913,6 @@ export function ProfileContentTabs({ profileId, isOwn, author, sticky }: { profi
           </Pane>
         ) : null}
       </View>
-
-      {menuFor ? (
-        <ProfilePostMenu
-          target={menuFor.target}
-          origin={menuFor.origin}
-          isOwn={isOwn}
-          profileId={profileId}
-          authorName={author.name}
-          onClose={closeMenu}
-        />
-      ) : null}
     </View>
   );
 }
@@ -842,6 +942,8 @@ const styles = StyleSheet.create({
   ticker: { width: 28, height: 28, marginRight: 10, alignItems: 'center', justifyContent: 'center' },
   tickerGlyph: { position: 'absolute', fontSize: 20, lineHeight: 26, textAlign: 'center', includeFontPadding: false },
   empty: { alignItems: 'center', paddingVertical: 32, gap: 8 },
-  mediaGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 3 },
-  mediaCell: { borderRadius: 10, overflow: 'hidden' },
+  mediaGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: MEDIA_GAP },
+  mediaCell: { borderRadius: MEDIA_RADIUS, overflow: 'hidden' },
+  // While the hold menu shows this photo moved into view, only that copy is on screen.
+  heldHidden: { opacity: 0 },
 });

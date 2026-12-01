@@ -45,6 +45,7 @@ import { perfMonitor, installPerfErrorHooks } from '../src/services/perfMonitor'
 import { installNotificationsBadgeForegroundRefresh } from '../src/store/notificationsBadgeStore';
 import { InAppAlertHost } from '../src/components/ui/InAppAlertHost';
 import { ChatPeekHost } from '../src/components/chat/ChatPeekMenu';
+import { ProfileHoldHost } from '../src/components/profile/ProfileHoldHost';
 import { ProfileQrHost } from '../src/components/profile/ProfileQrHost';
 import { RealtimeAccountBridge } from '../src/components/realtime/RealtimeAccountBridge';
 import { NavigationBarController } from '../src/components/system/NavigationBarController';
@@ -990,6 +991,10 @@ function RootLayout() {
         {/* The chat list's long-press peek menu. Drawn here, above the navigator, instead of as a
             Modal inside the held row — see src/store/chatPeekStore.ts. Renders null while closed. */}
         <ChatPeekHost />
+        {/* The hold menu of a profile's posts, photos and replies. Drawn here, over the tab bar, rather
+            than as a Modal, so the finger that opened it can slide onto a button: see
+            src/store/profileHoldStore.ts. Renders null while closed. */}
+        <ProfileHoldHost />
         {/* The profile QR screen, own and anyone else's, opened through `openProfileQr`. Drawn here
             over the navigator rather than as a Modal (see src/store/profileQrStore.ts). Renders null
             while closed, and loads the screen's code the first time it opens. */}

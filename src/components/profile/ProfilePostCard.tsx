@@ -9,8 +9,8 @@
  * posts), repost embeds (reposts are not shown on profiles) and FlashList's mapping helper (the
  * profile renders plain views).
  */
-import React, { memo, useMemo } from 'react';
-import { View, Pressable, StyleSheet, type GestureResponderEvent } from 'react-native';
+import React, { memo, useCallback, useMemo } from 'react';
+import { View, Pressable, StyleSheet } from 'react-native';
 import { useTheme } from '../../theme';
 import { Text } from '../ui/Text';
 import { Avatar } from '../ui/Avatar';
@@ -26,7 +26,11 @@ import { extractFirstUrl } from '../../services/linkPreview';
 import { extractInAppCardUrl, isInAppCardUrl, stripInAppCardUrl } from '../../utils/appLinks';
 import { parseImageUrls } from '../../lib/supabase';
 import { useShortAgo } from '../../utils/shortAgo';
+import { heldPostKey, useProfileItemHidden } from '../../store/profileHoldStore';
 import type { ProfilePost } from '../../services/profilePosts';
+
+/** The card's corners: its hold menu lights it with the same ones (ProfilePostMenu.tsx). */
+export const POST_CARD_RADIUS = 28;
 
 export interface ProfilePostCardProps {
   post: ProfilePost;
@@ -37,12 +41,17 @@ export interface ProfilePostCardProps {
   /** The viewer's post decoration token (`useProfileAppearanceStore.postEmoji`). */
   postEmoji?: string;
   onPress: (post: ProfilePost) => void;
-  /** `point` is where the card was held, in window coordinates: the menu opens from there. */
-  onLongPress?: (post: ProfilePost, point: { x: number; y: number }) => void;
+  /**
+   * Hands the card's view to the list, which finds the held card under the finger and snapshots it for
+   * the hold menu. The hold itself is the list's gesture, not the card's (see holdGesture.ts).
+   */
+  registerView?: (postId: string, view: View | null) => void;
 }
 
 const styles = StyleSheet.create({
-  container: { flexDirection: 'row', borderRadius: 28, padding: 10, marginBottom: 12, borderWidth: 1, overflow: 'hidden' },
+  container: { flexDirection: 'row', borderRadius: POST_CARD_RADIUS, padding: 10, marginBottom: 12, borderWidth: 1, overflow: 'hidden' },
+  // While the hold menu shows this card moved into view, only that copy is on screen.
+  hidden: { opacity: 0 },
   thumbWrap: { width: 100, height: 100, borderRadius: 20, overflow: 'hidden' },
   thumbSingle: { width: 100, height: 100 },
   thumbRow: { flexDirection: 'row', width: 100, height: 100 },
@@ -70,7 +79,7 @@ const GRID4_TILE_STYLES = [
   { width: 49, height: 49, marginRight: 0, marginBottom: 0 },
 ] as const;
 
-function ProfilePostCardBase({ post, authorName, authorEmoji, authorVerified, authorBadge, postEmoji, onPress, onLongPress }: ProfilePostCardProps) {
+function ProfilePostCardBase({ post, authorName, authorEmoji, authorVerified, authorBadge, postEmoji, onPress, registerView }: ProfilePostCardProps) {
   const theme = useTheme();
   const ago = useShortAgo();
   const imgs = useMemo(() => parseImageUrls(post.image_url), [post.image_url]);
@@ -95,18 +104,18 @@ function ProfilePostCardBase({ post, authorName, authorEmoji, authorVerified, au
     [theme.isDark],
   );
   const tertiary = theme.colors.text.tertiary;
+  // The only card that renders when a hold menu opens or closes is the one whose answer changes.
+  const hidden = useProfileItemHidden(heldPostKey(post.id));
+  const postId = post.id;
+  const viewRef = useCallback((node: View | null) => registerView?.(postId, node), [registerView, postId]);
 
-  // The menu pours out of the spot that was held (BlobMenu.tsx), so the press point is all it needs.
-  const longPress = onLongPress
-    ? (e: GestureResponderEvent) => onLongPress(post, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })
-    : undefined;
-
+  // A tap is the Pressable's. A hold is the list's gesture, which cancels this Pressable when it
+  // activates, so a hold never also opens the post.
   return (
     <Pressable
+      ref={viewRef}
       onPress={() => onPress(post)}
-      onLongPress={longPress}
-      delayLongPress={400}
-      style={({ pressed }) => [styles.container, themedContainer, pressed ? { opacity: 0.85 } : null]}
+      style={({ pressed }) => [styles.container, themedContainer, pressed ? { opacity: 0.85 } : null, hidden ? styles.hidden : null]}
     >
       {decoration.kind === 'emoji' ? (
         <EmojiPattern emoji={decoration.value} opacity={theme.isDark ? 0.12 : 0.1} />
@@ -177,14 +186,14 @@ export const ProfilePostCard = memo(ProfilePostCardBase, (prev, next) =>
   prev.post.content === next.post.content &&
   prev.post.image_url === next.post.image_url &&
   prev.post.created_at === next.post.created_at &&
-  // Nothing on the card shows it, but the hold menu hands this `post` to the editor: without it the
-  // editor reopened with the comment setting from before the last save.
-  prev.post.comments_off === next.post.comments_off &&
+  // Not `comments_off`: nothing on the card shows it. It mattered while the card handed its own `post`
+  // to the hold menu, and through it to the editor (the editor reopened with the comment setting from
+  // before the last save); the list now hands the menu its newest copy of the post (ProfileContentTabs).
   prev.postEmoji === next.postEmoji &&
   prev.authorName === next.authorName &&
   prev.authorEmoji === next.authorEmoji &&
   prev.authorVerified === next.authorVerified &&
   prev.authorBadge === next.authorBadge &&
   prev.onPress === next.onPress &&
-  prev.onLongPress === next.onLongPress,
+  prev.registerView === next.registerView,
 );

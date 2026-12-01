@@ -44,8 +44,10 @@ import Reanimated, {
   Easing,
   Extrapolation,
   interpolate,
+  ReduceMotion,
   runOnJS,
   useAnimatedProps,
+  useAnimatedReaction,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
@@ -379,12 +381,72 @@ function MenuIcon({ icon, color, size }: { icon: ActionMenuIcon; color: string; 
     : <MaterialCommunityIcons name={icon.name} size={size + 2} color={color} />;
 }
 
-// The hover highlight when it is off. Not 'transparent': Reanimated 4.1 converts that to `undefined`
-// (`names.transparent` in its Colors.ts), and a row that had been lit stayed lit. On Android, after
-// one slide across the card, three rows were lit at once. An alpha-0 white is an ordinary colour and
-// is written like one. Not alpha-0 black: that is 0, which RN on Android reads as no colour at all
-// (`UndefinedColor`).
-const HOVER_OFF = 'rgba(255,255,255,0)';
+// ── THE HIGHLIGHT STAYS INSIDE THE CARD, ROUNDED, AND FADES (Nov 2026) ───────────────────────────
+//
+// Reported with glass on: the press effect on "Ответить", "Закрепить", "Переслать", "Перевести"
+// went outside the card, and it should be rounder. A row lit its whole rect, the card's full width
+// with square corners, and with glass the card does not clip (`styles.unclipped`). The last row
+// ends `LIST_PAD` (6 pt) above the card's bottom edge, where that edge has already curved 8.1 pt in
+// from the side, so at each bottom corner a sliver up to 8 pt wide and 18 pt tall was drawn past the
+// glass (the row's corner point 6 pt outside the curve). On the flat surface the clip cut those
+// corners off instead, which left a rectangle with two corners bitten round. The top cells were
+// rounded, but they reach the bottom of their row, which in a menu of cells alone (a read-only
+// comment, an entry without text in the San AI or music chat) is the card's bottom edge: flush with
+// it, and 0.25 pt past its curve at the corners.
+//
+// Now each action's highlight is a view of its own behind the icon and label, `LIGHT_INSET` from the
+// card's edges and rounded by `LIGHT_RADIUS`. The list and the top row are padded by 6 pt as well,
+// so where a highlight meets a corner of the card its arc has the card's centre: concentric, 6 pt
+// inside the outline all the way round. Checked numerically for every menu the app opens (cells
+// alone, cells and rows, a title and rows; the first and the last of each): no highlight comes
+// closer to the card's edge than 6.0 pt, or 5.7 pt if the outline is drawn with Apple's continuous
+// corners rather than circular ones. The rows and cells keep their size, so the card's height does
+// not change, and neither do the zones the slide hit-tests: they are measured from the rows and
+// cells themselves (`registerRef`), and a row still spans the card's width.
+//
+// The highlight also fades instead of switching in one frame, on the UI thread: in over 100 ms
+// (`LIGHT_IN`), out over 150 ms (`LIGHT_OUT`), both on a strong ease-out, for the slide (`hovered`)
+// and for a tap alike, so on a slide the row left fades out while the next one fades in. Only its opacity animates, over a fixed colour, so there is
+// no "off" colour to get wrong. That is where it went wrong while the highlight was a colour:
+// Reanimated 4.1 converts 'transparent' to `undefined` (`names.transparent` in its Colors.ts), and a
+// row that had been lit stayed lit (on Android, three rows at once after one slide across the card).
+// The off colour was then an alpha-0 white, `rgba(255,255,255,0)`, and not alpha-0 black, which is 0
+// and which RN on Android reads as no colour at all (`UndefinedColor`). A fade moved back onto the
+// colour needs the same.
+//
+// Reduce Motion keeps the fade (`ReduceMotion.Never`): it changes how much of the highlight shows,
+// not where anything is, and reduced it would switch in one frame again.
+const LIGHT_INSET = 6;
+const LIGHT_RADIUS = RADIUS - LIGHT_INSET;
+const LIGHT_EASE = Easing.bezier(0.23, 1, 0.32, 1);
+const LIGHT_IN = { duration: 100, easing: LIGHT_EASE, reduceMotion: ReduceMotion.Never };
+const LIGHT_OUT = { duration: 150, easing: LIGHT_EASE, reduceMotion: ReduceMotion.Never };
+
+/**
+ * One action's highlight: its opacity, lit while the slide is over the action (`hovered`) or while
+ * it is pressed, and the press handlers that drive it. See "THE HIGHLIGHT STAYS INSIDE THE CARD".
+ */
+function useActionLight(id: string, hovered: SharedValue<string> | undefined) {
+  const hover = useSharedValue(0);
+  const press = useSharedValue(0);
+  // Every action sees `hovered` change; only the one the slide entered or left starts a fade.
+  useAnimatedReaction(
+    () => hovered !== undefined && hovered.get() === id,
+    (on, was) => {
+      if (on === (was ?? false)) return;
+      hover.set(withTiming(on ? 1 : 0, on ? LIGHT_IN : LIGHT_OUT));
+    },
+  );
+  // First run on the JS thread: the resting opacity, without a synchronous read of the UI runtime
+  // (see `UI_RUNTIME_MAPPERS`). Nothing is lit while the card mounts.
+  const style = useAnimatedStyle(() => {
+    if (UI_RUNTIME_MAPPERS && !globalThis._WORKLET) return { opacity: 0 };
+    return { opacity: Math.max(hover.get(), press.get()) };
+  });
+  const onPressIn = useCallback(() => press.set(withTiming(1, LIGHT_IN)), [press]);
+  const onPressOut = useCallback(() => press.set(withTiming(0, LIGHT_OUT)), [press]);
+  return { style, onPressIn, onPressOut };
+}
 
 const TopCell = memo(function TopCell<Id extends string>({
   item, color, hoverBg, hovered, onPress, registerRef, index,
@@ -397,27 +459,23 @@ const TopCell = memo(function TopCell<Id extends string>({
   registerRef: (index: number, node: View | null) => void;
   index: number;
 }) {
-  // First run on the JS thread: the resting colour, without a synchronous read of the UI runtime
-  // (see `UI_RUNTIME_MAPPERS`). Nothing is hovered while the card mounts.
-  const hoverStyle = useAnimatedStyle(() => {
-    if (UI_RUNTIME_MAPPERS && !globalThis._WORKLET) return { backgroundColor: HOVER_OFF };
-    return { backgroundColor: hovered && hovered.value === item.id ? hoverBg : HOVER_OFF };
-  });
+  const light = useActionLight(item.id, hovered);
   return (
-    <Reanimated.View style={[styles.topCellWrap, hoverStyle]}>
-      <Pressable
-        ref={(n) => registerRef(index, n)}
-        onPress={() => onPress(item.id)}
-        accessibilityRole="button"
-        accessibilityLabel={item.label}
-        style={({ pressed }) => [styles.topCell, pressed ? { backgroundColor: hoverBg } : null]}
-      >
-        <MenuIcon icon={item.icon} color={color} size={21} />
-        <Text variant="caption" weight="medium" color={color} numberOfLines={1} style={styles.topLabel}>
-          {item.label}
-        </Text>
-      </Pressable>
-    </Reanimated.View>
+    <Pressable
+      ref={(n) => registerRef(index, n)}
+      onPress={() => onPress(item.id)}
+      onPressIn={light.onPressIn}
+      onPressOut={light.onPressOut}
+      accessibilityRole="button"
+      accessibilityLabel={item.label}
+      style={styles.topCell}
+    >
+      <Reanimated.View pointerEvents="none" style={[styles.topLight, { backgroundColor: hoverBg }, light.style]} />
+      <MenuIcon icon={item.icon} color={color} size={21} />
+      <Text variant="caption" weight="medium" color={color} numberOfLines={1} style={styles.topLabel}>
+        {item.label}
+      </Text>
+    </Pressable>
   );
 }) as <Id extends string>(p: {
   item: ActionMenuItem<Id>;
@@ -440,27 +498,25 @@ const ListRow = memo(function ListRow<Id extends string>({
   registerRef: (index: number, node: View | null) => void;
   index: number;
 }) {
-  const hoverStyle = useAnimatedStyle(() => {
-    if (UI_RUNTIME_MAPPERS && !globalThis._WORKLET) return { backgroundColor: HOVER_OFF };
-    return { backgroundColor: hovered && hovered.value === item.id ? hoverBg : HOVER_OFF };
-  });
+  const light = useActionLight(item.id, hovered);
   return (
-    <Reanimated.View style={hoverStyle}>
-      <Pressable
-        ref={(n) => registerRef(index, n)}
-        onPress={() => onPress(item.id)}
-        accessibilityRole="button"
-        accessibilityLabel={item.label}
-        style={({ pressed }) => [styles.row, pressed ? { backgroundColor: hoverBg } : null]}
-      >
-        <View style={styles.rowIcon}>
-          <MenuIcon icon={item.icon} color={color} size={20} />
-        </View>
-        <Text variant="body" color={color} numberOfLines={1} style={styles.rowLabel}>
-          {item.label}
-        </Text>
-      </Pressable>
-    </Reanimated.View>
+    <Pressable
+      ref={(n) => registerRef(index, n)}
+      onPress={() => onPress(item.id)}
+      onPressIn={light.onPressIn}
+      onPressOut={light.onPressOut}
+      accessibilityRole="button"
+      accessibilityLabel={item.label}
+      style={styles.row}
+    >
+      <Reanimated.View pointerEvents="none" style={[styles.rowLight, { backgroundColor: hoverBg }, light.style]} />
+      <View style={styles.rowIcon}>
+        <MenuIcon icon={item.icon} color={color} size={20} />
+      </View>
+      <Text variant="body" color={color} numberOfLines={1} style={styles.rowLabel}>
+        {item.label}
+      </Text>
+    </Pressable>
   );
 }) as <Id extends string>(p: {
   item: ActionMenuItem<Id>;
@@ -1174,7 +1230,12 @@ function ActionMenuInner<Id extends string>(
 
   const isDark = theme.isDark;
   const textColor = theme.colors.text.primary;
-  const hoverBg = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)';
+  // The highlight's tint (see "THE HIGHLIGHT STAYS INSIDE THE CARD"), a little stronger on light
+  // glass than on the flat white. On white, 6 % black takes 15 levels off (of 255). Our light frosted
+  // glass is a 63 % white over the dimmed chat behind it, about 195 to 240 for a chat of 100 to 220,
+  // where 6 % takes only 12 to 14 off and 8 % takes 16 to 19. In the dark theme 10 % white adds about
+  // 22 to the elevated surface and 21 to 24 to dark glass, so it is the same on both.
+  const hoverBg = isDark ? 'rgba(255,255,255,0.10)' : surfaceGlass ? 'rgba(0,0,0,0.08)' : 'rgba(0,0,0,0.06)';
   const hairline = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.10)';
   const isIOS = Platform.OS === 'ios';
   // Flat, not a blur view: the card fades, and a UIVisualEffectView under an alpha below 1 renders
@@ -1364,12 +1425,19 @@ const styles = StyleSheet.create({
   cardContent: { flex: 1 },
   title: { height: TITLE_H, justifyContent: 'flex-end', paddingHorizontal: 18, paddingBottom: 4 },
   topRow: { height: TOP_ROW_H, flexDirection: 'row', paddingHorizontal: 6, paddingTop: 6 },
-  topCellWrap: { flex: 1, borderRadius: 16 },
-  topCell: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 5, borderRadius: 16, paddingBottom: 4 },
+  topCell: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 5, paddingBottom: 4 },
+  // The cell's highlight (see "THE HIGHLIGHT STAYS INSIDE THE CARD"): the cell's width, which the
+  // row's padding keeps 6 pt from the card's sides and top, and `LIGHT_INSET` short of the row's
+  // bottom, which in a menu of cells alone is the card's bottom edge. 60 pt tall, out of flow, so the
+  // icon and label are laid out as before.
+  topLight: { position: 'absolute', left: 0, right: 0, top: 0, bottom: LIGHT_INSET, borderRadius: LIGHT_RADIUS },
   topLabel: { fontSize: 12.5 },
   separator: { height: SEPARATOR_H, marginHorizontal: 16 },
   list: { paddingVertical: LIST_PAD },
   row: { height: ROW_H, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18 },
+  // The row's highlight: the row's height, which the list's padding keeps 6 pt from the card's top
+  // and bottom edges at the first and last row, and `LIGHT_INSET` in from the card's sides.
+  rowLight: { position: 'absolute', left: LIGHT_INSET, right: LIGHT_INSET, top: 0, bottom: 0, borderRadius: LIGHT_RADIUS },
   rowIcon: { width: 24, alignItems: 'center', marginRight: 14 },
   rowLabel: { flex: 1, fontSize: 16.5 },
 });

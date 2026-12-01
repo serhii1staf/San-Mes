@@ -15,17 +15,48 @@
  * A deleted post or reply leaves the cached page at once (`dropProfilePost`, `dropProfileReply`)
  * instead of staying on screen until the page has been fetched again.
  *
- * Inside a Modal so it covers the tab bar, like the comments menu.
+ * ── WHAT IS HELD IS THE SUBJECT, AND THE FINGER CAN SLIDE (Nov 2026) ────────────────────────────────
+ *
+ * Reported: the menu "looks too awful": nothing showed which item it was for, so it read as a menu
+ * about nothing. Asked for the chat's behaviour: the held container highlighted, shown whole when it is
+ * partly scrolled under the tabs or the tab bar ("high or low"), and the finger that held it able to
+ * slide onto an item without lifting.
+ *
+ *   • Everything except the held item dims, more than before (`DIM_*`; it was 0.42 everywhere), and the
+ *     item stays lit in a cut-out with its own corners (CutoutDim.tsx). The cut-out is clipped to the
+ *     band the page is seen in, so the pinned tabs and the tab bar never show through it.
+ *   • The item lifts a little, and one partly out of the band is shown whole: a copy of it moves into
+ *     the band and goes back on the close, the live item hidden meanwhile (HeldItemLayer.tsx). Without
+ *     a copy in time the cut-out is what stays, the item unlifted.
+ *   • The buttons pour out of the item's edge that faces the free space, under the finger (BlobMenu).
+ *   • Sliding onto a button grows it and shows its name; letting go there runs it (holdGesture.ts).
+ *     Letting go anywhere else leaves the menu open, and taps work as they did.
+ *
+ * Drawn at the app root by ProfileHoldHost, over the tab bar, not in a Modal (profileHoldStore.ts
+ * says why): the touch that opened the menu must keep reaching the gesture it started in.
  */
-import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Alert, Modal } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, BackHandler, StyleSheet, View, useWindowDimensions } from 'react-native';
+import Reanimated, { useAnimatedStyle, useReducedMotion, useSharedValue } from 'react-native-reanimated';
 import * as Clipboard from 'expo-clipboard';
 import { router } from 'expo-router';
 import { ModalStatusBar } from '../ui/ModalStatusBar';
-import { ActionMenu, type ActionMenuHandle, type ActionMenuItem } from '../ui/ActionMenu';
+import { ActionMenu, type ActionMenuItem } from '../ui/ActionMenu';
 import { BlobMenu, type BlobMenuHandle, type BlobMenuItem } from '../ui/BlobMenu';
+import { CutoutDim, type Cutout } from '../ui/CutoutDim';
+import { HeldItemLayer, type HeldItemHandle } from './HeldItemLayer';
+import { useTheme } from '../../theme';
 import { useT } from '../../i18n/store';
 import { triggerHaptic } from '../../utils/haptics';
+import { UI_RUNTIME_MAPPERS } from '../../utils/workletGuards';
+import {
+  closeProfileHold,
+  holdShared,
+  setProfileHeldHidden,
+  setSlidePick,
+  type HoldRect,
+  type ProfileHoldRequest,
+} from '../../store/profileHoldStore';
 import { showToast } from '../../store/toastStore';
 import { openPostShareSheet } from '../../store/shareSheetStore';
 import { useBlockedUsersStore } from '../../store/blockedUsersStore';
@@ -53,32 +84,47 @@ type Action = 'open' | 'copy' | 'edit' | 'save' | 'share' | 'link' | 'delete' | 
 const REPORT_CATS = ['spam', 'harassment', 'violence', 'misinformation', 'fraud', 'copyright', 'other'] as const;
 type ReportCat = (typeof REPORT_CATS)[number];
 
-// The share sheet is a Modal of its own; two RN Modals presented at once on iOS end with the second
-// never appearing. So it opens a moment after this one has been dismissed.
-const AFTER_MODAL_MS = 350;
+// The share sheet, the editor and a thread used to open 350 ms after the menu had gone: the menu was a
+// Modal then, and two RN Modals presented at once on iOS end with the second never appearing. It is a
+// plain overlay now (no presented view controller), so they open as soon as it has gone.
 
-export function ProfilePostMenu({
-  target,
-  origin,
-  isOwn,
-  profileId,
-  authorName,
-  onClose,
-}: {
-  target: ProfileMenuTarget;
-  /** Where the item was held, in window coordinates. */
-  origin: { x: number; y: number };
-  isOwn: boolean;
-  /** The profile on screen: the author of its posts and of its replies. */
-  profileId: string;
-  authorName: string;
-  onClose: () => void;
-}) {
+// The dim around the held item: noticeably more than the 0.42 it was, so that only the item reads as
+// lit. Less on the light theme, where the same alpha turns the whole page grey.
+const DIM_DARK = 0.62;
+const DIM_LIGHT = 0.5;
+// The lift: the chat's 1.04 on anything up to 300 pt wide, about 6 pt on each side of a wider post card.
+const MAX_LIFT = 1.04;
+const LIFT_GROW = 12;
+// A copy moved into the band stays this far inside it.
+const BAND_MARGIN = 10;
+
+/**
+ * Where the held item is shown while the menu is open: lifted where it is when it is seen whole, else
+ * moved whole into the band (the least distance that does it). Decided once, when the menu opens.
+ */
+function planHeld(rect: HoldRect, band: { top: number; bottom: number }, reduceMotion: boolean) {
+  const lift = reduceMotion ? 1 : Math.min(MAX_LIFT, 1 + LIFT_GROW / Math.max(1, rect.width));
+  const whole = rect.y >= band.top - 1 && rect.y + rect.height <= band.bottom + 1;
+  if (whole) return { top: rect.y, lift, moves: false };
+  const pad = (rect.height * (lift - 1)) / 2 + BAND_MARGIN;
+  const lo = band.top + pad;
+  const hi = band.bottom - pad - rect.height;
+  // Taller than the band: from its top, the rest still clipped.
+  const top = hi < lo ? lo : Math.max(lo, Math.min(hi, rect.y));
+  return { top, lift, moves: Math.abs(top - rect.y) > 0.5 };
+}
+
+export function ProfilePostMenu({ request }: { request: ProfileHoldRequest }) {
+  const { key, target, finger, rect, radius, band, look, itemKey, isOwn, profileId, authorName } = request;
   const t = useT();
+  const theme = useTheme();
+  const { width: W, height: H } = useWindowDimensions();
+  const reduceMotion = useReducedMotion();
   const [step, setStep] = useState<'menu' | 'report'>('menu');
   const nextStep = useRef<'report' | null>(null);
   const blobRef = useRef<BlobMenuHandle>(null);
-  const listRef = useRef<ActionMenuHandle>(null);
+  const heldRef = useRef<HeldItemHandle>(null);
+  const onClose = useCallback(() => closeProfileHold(key), [key]);
   const post = target.kind === 'reply' ? null : target.post;
   const text = useMemo(
     () => (target.kind === 'reply' ? target.text.trim() : stripMarkers(target.post.content || '').trim()),
@@ -178,7 +224,7 @@ export function ProfilePostMenu({
       case 'open':
         if (target.kind === 'reply') {
           const postId = target.reply.post_id;
-          setTimeout(() => router.push({ pathname: '/comments/[id]', params: { id: postId } }), AFTER_MODAL_MS);
+          router.push({ pathname: '/comments/[id]', params: { id: postId } });
         }
         break;
       case 'copy':
@@ -192,7 +238,7 @@ export function ProfilePostMenu({
         }
         break;
       case 'share':
-        if (post) setTimeout(() => openPostShareSheet(post.id, text), AFTER_MODAL_MS);
+        if (post) openPostShareSheet(post.id, text);
         break;
       case 'save':
         if (target.kind === 'media') {
@@ -212,7 +258,7 @@ export function ProfilePostMenu({
         // The editor is the new-post screen with `editId`; it saves through PATCH /v1/posts/:id.
         if (post) {
           rememberPostForEdit(post);
-          setTimeout(() => router.push({ pathname: '/post/new', params: { editId: post.id } } as any), AFTER_MODAL_MS);
+          router.push({ pathname: '/post/new', params: { editId: post.id } } as any);
         }
         break;
       case 'delete':
@@ -265,34 +311,124 @@ export function ProfilePostMenu({
     showToast(t('toast.report_sent'), 'flag');
   }, [target, t]);
 
-  const onRequestClose = useCallback(() => {
-    if (step === 'menu') blobRef.current?.dismiss();
-    else listRef.current?.dismiss();
+  // ── The held item (see "WHAT IS HELD IS THE SUBJECT") ────────────────────────────────────────────
+  const [held] = useState(() => planHeld(rect, band, reduceMotion));
+  // Its copy covers it (HeldItemLayer). A moved copy leaves the item's place: the live item is hidden
+  // (one render of that item), and the cut-out there closes.
+  const [copyShown, setCopyShown] = useState(false);
+  const onHeldShown = useCallback(() => {
+    setCopyShown(true);
+    if (held.moves) setProfileHeldHidden(itemKey);
+  }, [held.moves, itemKey]);
+  // No copy: the cut-out over the live item is what stays.
+  const onHeldFailed = useCallback(() => {}, []);
+  const hole = useMemo((): Cutout | 'all' => {
+    if (copyShown && held.moves) return 'all';
+    const y0 = Math.max(rect.y, band.top);
+    const y1 = Math.min(rect.y + rect.height, band.bottom);
+    // Next to nothing of it can be seen: dim everything rather than cut a sliver.
+    if (y1 - y0 < 8) return 'all';
+    const r = Math.max(0, Math.min(radius, rect.width / 2, (y1 - y0) / 2));
+    // An edge clipped by the band is the tabs' or the tab bar's edge, not the item's: square.
+    return { x: rect.x, w: rect.width, y0, y1, rt: y0 > rect.y + 0.5 ? 0 : r, rb: y1 < rect.y + rect.height - 0.5 ? 0 : r };
+  }, [copyShown, held.moves, rect, band, radius]);
+  // The item as the menu shows it, lifted and possibly moved: the buttons pour out of its edge.
+  const anchor = useMemo(() => {
+    const w = rect.width * held.lift;
+    const h = rect.height * held.lift;
+    return { x: rect.x - (w - rect.width) / 2, y: held.top - (h - rect.height) / 2, width: w, height: h };
+  }, [rect, held]);
+
+  // The dim opens and closes with the radial menu, which drives `open`.
+  const open = useSharedValue(0);
+  const dimStyle = useAnimatedStyle(() => {
+    if (UI_RUNTIME_MAPPERS && !globalThis._WORKLET) return { opacity: 0 };
+    return { opacity: Math.min(1, Math.max(0, open.get())) };
+  });
+  const dimColor = `rgba(0,0,0,${theme.isDark ? DIM_DARK : DIM_LIGHT})`;
+
+  // Hold-and-slide: the finger that opened the menu is tracked by the item's gesture (holdGesture.ts),
+  // which writes `hovered` from the menu's `zones` and, on a release over a button, asks for it here.
+  const hold = holdShared();
+  useEffect(() => setSlidePick((i) => blobRef.current?.pick(i)), []);
+
+  // iOS: the status bar fades out while the menu is open and back as the last close starts (see
+  // ModalStatusBar). Not between the radial menu and the reasons: that would fade it in and out again.
+  const [statusBarBack, setStatusBarBack] = useState(false);
+  const onRadialClosing = useCallback(() => {
+    heldRef.current?.goBack();
+    if (nextStep.current !== 'report') setStatusBarBack(true);
+  }, []);
+  const onReportClosing = useCallback(() => setStatusBarBack(true), []);
+
+  // Android back closes the radial menu instead of leaving the screen underneath. The reasons (ActionMenu)
+  // handle it themselves.
+  useEffect(() => {
+    if (step !== 'menu') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      blobRef.current?.dismiss();
+      return true;
+    });
+    return () => sub.remove();
   }, [step]);
 
   return (
-    <Modal visible transparent animationType="none" statusBarTranslucent onRequestClose={onRequestClose}>
-      <ModalStatusBar />
+    <View style={StyleSheet.absoluteFill} accessibilityViewIsModal>
+      <ModalStatusBar hidden={!statusBarBack} />
+      {step === 'menu' ? (
+        <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.dimClip, dimStyle]}>
+          {hole === 'all' ? (
+            <View style={[StyleSheet.absoluteFill, { backgroundColor: dimColor }]} />
+          ) : (
+            <CutoutDim hole={hole} color={dimColor} W={W} H={H} />
+          )}
+        </Reanimated.View>
+      ) : null}
+      {/* Above the dim, under the buttons. It stays for the reasons too, where it sits back over the
+          item it hides, until the whole menu has gone (see HeldItemLayer, "THE BAND"). */}
+      <HeldItemLayer
+        ref={heldRef}
+        look={look}
+        rect={rect}
+        radius={radius}
+        band={band}
+        top={held.top}
+        lift={held.lift}
+        reduceMotion={reduceMotion}
+        onShown={onHeldShown}
+        onFailed={onHeldFailed}
+      />
       {step === 'menu' ? (
         <BlobMenu<Action>
           ref={blobRef}
-          origin={origin}
+          origin={finger}
+          anchor={anchor}
           items={items}
+          openProgress={open}
+          dim={false}
+          hovered={hold.hovered}
+          zones={hold.zones}
           onWillSelect={onWillSelect}
           onSelect={onSelect}
+          onClosing={onRadialClosing}
           onClose={onFirstClosed}
         />
       ) : (
         <ActionMenu<ReportCat>
-          ref={listRef}
           anchor={null}
           align="left"
           title={t('report.title')}
           items={reasons}
           onSelect={onReason}
+          onClosing={onReportClosing}
           onClose={onClose}
         />
       )}
-    </Modal>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  // The dim's bands reach past the screen's edges (CutoutDim).
+  dimClip: { overflow: 'hidden' },
+});
